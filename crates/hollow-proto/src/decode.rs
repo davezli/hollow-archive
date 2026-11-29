@@ -2,6 +2,7 @@
 
 use crate::model::*;
 use crate::proto::datamine::Datamine;
+use crate::proto::schema::{Schema, SchemaEntry};
 use crate::proto::wire::{self, Field};
 
 /// What a decoded command carried.
@@ -12,20 +13,80 @@ pub enum Decoded {
     Discs(Vec<DriveDisc>),
 }
 
-pub fn decode(dm: &Datamine, cmd_id: u16, fields: &[Field]) -> Option<Decoded> {
+/// Where the lock / discard flags live. Upstream `datamine.json` doesn't map
+/// them and their numbers move every patch, so they're found through the schema.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FlagFields {
+    /// Bools that discs and W-Engines share by name: "locked" and the "new" badge.
+    pub disc_shared: Vec<u32>,
+    pub weapon_shared: Vec<u32>,
+    /// The one bool only discs have: the discard tag. 0 = unknown.
+    pub disc_trash: u32,
+}
+
+impl FlagFields {
+    /// Obfuscated names change between versions but match across messages
+    /// within one `nap.json`.
+    pub fn from_schema(dm: &Datamine, schema: &Schema) -> Self {
+        let item = |cmd_id: u16, list_number: u32| -> Option<&SchemaEntry> {
+            let list = schema.by_cmd(cmd_id)?.fields.iter().find(|f| f.number == list_number)?;
+            schema.by_name(&list.type_name)
+        };
+        let (Some(disc), Some(weapon)) = (
+            item(dm.cmd_get_equip_data_sc_rsp, dm.equip_data.discs),
+            item(dm.cmd_get_weapon_data_sc_rsp, dm.weapon_data.weapons),
+        ) else {
+            return Self::default();
+        };
+        let mut flags = Self::default();
+        let mut disc_only = Vec::new();
+        for d in disc.fields.iter().filter(|f| f.type_name == "bool" && !f.repeated) {
+            let twin = weapon
+                .fields
+                .iter()
+                .find(|w| w.type_name == "bool" && !w.repeated && w.name == d.name);
+            match twin {
+                Some(w) => {
+                    flags.disc_shared.push(d.number);
+                    flags.weapon_shared.push(w.number);
+                }
+                None => disc_only.push(d.number),
+            }
+        }
+        if let [trash] = disc_only[..] {
+            flags.disc_trash = trash;
+        }
+        flags
+    }
+}
+
+/// New drops are always level 0, so of the shared flags only "locked" can be set
+/// on a levelled item. Returns 0 (unmapped) unless exactly one candidate is.
+fn lock_field(items: &[Vec<Field>], candidates: &[u32], level: u32) -> u32 {
+    let mut matches = candidates
+        .iter()
+        .copied()
+        .filter(|&c| items.iter().any(|f| u32_field(f, level) > 0 && bool_field(f, c)));
+    match (matches.next(), matches.next()) {
+        (Some(n), None) => n,
+        _ => 0,
+    }
+}
+
+pub fn decode(dm: &Datamine, flags: &FlagFields, cmd_id: u16, fields: &[Field]) -> Option<Decoded> {
     if cmd_id == dm.cmd_get_avatar_data_sc_rsp {
         Some(Decoded::Agents(
             nested(fields, dm.agent_data.agents).map(|f| agent(dm, &f)).collect(),
         ))
     } else if cmd_id == dm.cmd_get_weapon_data_sc_rsp {
-        Some(Decoded::WEngines(
-            nested(fields, dm.weapon_data.weapons)
-                .map(|f| wengine(dm, &f))
-                .collect(),
-        ))
+        let items: Vec<_> = nested(fields, dm.weapon_data.weapons).collect();
+        let lock = lock_field(&items, &flags.weapon_shared, dm.weapon_info.level);
+        Some(Decoded::WEngines(items.iter().map(|f| wengine(dm, lock, f)).collect()))
     } else if cmd_id == dm.cmd_get_equip_data_sc_rsp {
+        let items: Vec<_> = nested(fields, dm.equip_data.discs).collect();
+        let lock = lock_field(&items, &flags.disc_shared, dm.disc_info.level);
         Some(Decoded::Discs(
-            nested(fields, dm.equip_data.discs).map(|f| disc(dm, &f)).collect(),
+            items.iter().map(|f| disc(dm, lock, flags.disc_trash, f)).collect(),
         ))
     } else {
         None
@@ -77,7 +138,7 @@ pub fn agent(dm: &Datamine, f: &[Field]) -> Agent {
     }
 }
 
-pub fn wengine(dm: &Datamine, f: &[Field]) -> WEngine {
+pub fn wengine(dm: &Datamine, lock: u32, f: &[Field]) -> WEngine {
     let w = &dm.weapon_info;
     WEngine {
         id: u32_field(f, w.id),
@@ -85,7 +146,7 @@ pub fn wengine(dm: &Datamine, f: &[Field]) -> WEngine {
         level: u32_field(f, w.level),
         phase: u32_field(f, w.phase),
         modification: u32_field(f, w.modification),
-        lock: bool_field(f, w.lock),
+        lock: bool_field(f, lock),
     }
 }
 
@@ -98,7 +159,7 @@ fn disc_stat(dm: &Datamine, f: &[Field]) -> DiscStat {
     }
 }
 
-pub fn disc(dm: &Datamine, f: &[Field]) -> DriveDisc {
+pub fn disc(dm: &Datamine, lock: u32, trash: u32, f: &[Field]) -> DriveDisc {
     let d = &dm.disc_info;
     DriveDisc {
         uid: u32_field(f, d.uid),
@@ -109,8 +170,8 @@ pub fn disc(dm: &Datamine, f: &[Field]) -> DriveDisc {
             .map(|s| disc_stat(dm, &s))
             .unwrap_or_default(),
         sub_stats: nested(f, d.sub_stats).map(|s| disc_stat(dm, &s)).collect(),
-        lock: bool_field(f, d.lock),
-        trash: bool_field(f, d.trash),
+        lock: bool_field(f, lock),
+        trash: bool_field(f, trash),
     }
 }
 
@@ -118,6 +179,49 @@ pub fn disc(dm: &Datamine, f: &[Field]) -> DriveDisc {
 mod tests {
     use super::*;
     use crate::proto::wire::{message, varint};
+
+    /// Field numbers outside the vendored mappings.
+    const LOCK: u32 = 20;
+    const NEW: u32 = 21;
+    const TRASH: u32 = 22;
+
+    fn flags() -> FlagFields {
+        FlagFields {
+            disc_shared: vec![NEW, LOCK],
+            weapon_shared: vec![NEW, LOCK],
+            disc_trash: TRASH,
+        }
+    }
+
+    #[test]
+    fn vendored_flag_fields() {
+        let schema = Schema::from_json(crate::vendored::NAP).unwrap();
+        let f = FlagFields::from_schema(&Datamine::vendored(), &schema);
+        assert_eq!(
+            f,
+            FlagFields {
+                disc_shared: vec![7, 5],
+                weapon_shared: vec![9, 4],
+                disc_trash: 10,
+            }
+        );
+    }
+
+    #[test]
+    fn lock_field_needs_one_unambiguous_candidate() {
+        let item = |level, set: &[u32]| {
+            let mut f = vec![varint(1, level)];
+            f.extend(set.iter().map(|&n| varint(n, 1)));
+            wire::parse(&wire::encode(&f)).unwrap()
+        };
+        // "new" is only ever on level 0 items
+        let items = [item(0, &[NEW]), item(15, &[LOCK])];
+        assert_eq!(lock_field(&items, &[NEW, LOCK], 1), LOCK);
+        // no levelled item has either flag
+        assert_eq!(lock_field(&[item(0, &[LOCK]), item(15, &[])], &[NEW, LOCK], 1), 0);
+        // both do
+        assert_eq!(lock_field(&[item(15, &[NEW, LOCK])], &[NEW, LOCK], 1), 0);
+    }
 
     #[test]
     fn discs_with_varying_substat_counts() {
@@ -140,17 +244,17 @@ mod tests {
                 varint(99, 7), // unknown field, ignored
             ];
             if n == 2 {
-                inner.push(varint(d.lock, 1));
+                inner.push(varint(LOCK, 1));
             }
             if n == 3 {
-                inner.push(varint(d.trash, 1));
+                inner.push(varint(TRASH, 1));
             }
             inner.extend((0..n).map(|i| stat(11102 + i, i)));
             fields.push(message(dm.equip_data.discs, &inner));
         }
         fields.push(varint(1, 3)); // unrelated top-level field
 
-        let Some(Decoded::Discs(discs)) = decode(&dm, dm.cmd_get_equip_data_sc_rsp, &fields) else {
+        let Some(Decoded::Discs(discs)) = decode(&dm, &flags(), dm.cmd_get_equip_data_sc_rsp, &fields) else {
             panic!()
         };
         assert_eq!(discs.len(), 3);
@@ -197,7 +301,7 @@ mod tests {
                 ),
             ],
         );
-        let Some(Decoded::Agents(agents)) = decode(&dm, dm.cmd_get_avatar_data_sc_rsp, &[agent_msg]) else {
+        let Some(Decoded::Agents(agents)) = decode(&dm, &flags(), dm.cmd_get_avatar_data_sc_rsp, &[agent_msg]) else {
             panic!()
         };
         assert_eq!(agents.len(), 1);
@@ -217,13 +321,13 @@ mod tests {
             &[
                 varint(w.id, 12001),
                 varint(w.uid, 77),
-                varint(w.level, 60),
                 varint(w.phase, 5),
                 varint(w.modification, 5),
-                varint(w.lock, 1),
+                varint(w.level, 60),
+                varint(LOCK, 1),
             ],
         );
-        let Some(Decoded::WEngines(ws)) = decode(&dm, dm.cmd_get_weapon_data_sc_rsp, &[wmsg]) else {
+        let Some(Decoded::WEngines(ws)) = decode(&dm, &flags(), dm.cmd_get_weapon_data_sc_rsp, &[wmsg]) else {
             panic!()
         };
         assert_eq!(
@@ -242,6 +346,6 @@ mod tests {
     #[test]
     fn unknown_cmd() {
         let dm = Datamine::vendored();
-        assert_eq!(decode(&dm, 1, &[varint(1, 1)]), None);
+        assert_eq!(decode(&dm, &flags(), 1, &[varint(1, 1)]), None);
     }
 }

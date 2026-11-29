@@ -135,8 +135,8 @@ fn clock_skew_tolerance() {
         };
         let (_, p) = run(&shift(3), region_of(&path));
         assert_eq!(p.state(), SessionState::Established, "+3s should still establish");
-        let (events, p) = run(&shift(30), region_of(&path));
-        assert_eq!(p.state(), SessionState::HaveServerKey, "+30s must not establish");
+        let (events, p) = run(&shift(120), region_of(&path));
+        assert_eq!(p.state(), SessionState::HaveServerKey, "+120s must not establish");
         assert!(events.iter().any(|e| matches!(e, Event::Warning(_))));
         assert!(collect(&events).discs.is_empty());
     }

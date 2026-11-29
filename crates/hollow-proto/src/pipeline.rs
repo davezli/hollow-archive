@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::crypto::session::Session;
 pub use crate::crypto::session::SessionState;
-use crate::decode::{self, Decoded};
+use crate::decode::{self, Decoded, FlagFields};
 use crate::envelope;
 use crate::frame;
 use crate::kcp;
@@ -66,12 +66,15 @@ pub struct Pipeline {
     session: Session,
     dm: Datamine,
     schema: Schema,
+    flags: FlagFields,
     stats: Stats,
     brute_force_failures: u32,
+    /// Last large body seen before the session key; each candidate must parse it too.
+    previous_body: Option<Vec<u8>>,
 }
 
 /// Minimum body size worth brute-forcing against (a tiny body can parse under a wrong key by chance).
-const MIN_BRUTE_FORCE_BODY: usize = 32;
+const MIN_BRUTE_FORCE_BODY: usize = 128;
 /// Give up warning after this many failed brute-force attempts (probably the wrong region).
 const MAX_BRUTE_FORCE_WARNINGS: u32 = 3;
 
@@ -81,10 +84,12 @@ impl Pipeline {
             incoming: kcp::Stream::default(),
             outgoing: kcp::Stream::default(),
             session: Session::new(initial_seed),
+            flags: FlagFields::from_schema(&dm, &schema),
             dm,
             schema,
             stats: Stats::default(),
             brute_force_failures: 0,
+            previous_body: None,
         }
     }
 
@@ -159,7 +164,10 @@ impl Pipeline {
             }
             SessionState::HaveServerKey => {
                 if body.len() >= MIN_BRUTE_FORCE_BODY {
-                    match self.session.derive_session_key(body, unix_secs) {
+                    let Some(previous) = self.previous_body.replace(body.to_vec()) else {
+                        return;
+                    };
+                    match self.session.derive_session_key(&[&previous, body], unix_secs) {
                         Some(_) => events.push(Event::SessionEstablished {
                             clock_delta: self.session.found_delta.unwrap_or(0),
                         }),
@@ -196,7 +204,7 @@ impl Pipeline {
             }
         };
         self.schema.unxor_cmd(cmd_id, &mut fields);
-        match decode::decode(&self.dm, cmd_id, &fields) {
+        match decode::decode(&self.dm, &self.flags, cmd_id, &fields) {
             Some(Decoded::Agents(v)) => events.push(Event::Agents(v)),
             Some(Decoded::WEngines(v)) => events.push(Event::WEngines(v)),
             Some(Decoded::Discs(v)) => events.push(Event::Discs(v)),
@@ -213,6 +221,7 @@ pub struct RawPipeline {
     session: Session,
     dm: Datamine,
     schema: Schema,
+    previous_body: Option<Vec<u8>>,
 }
 
 impl RawPipeline {
@@ -223,6 +232,7 @@ impl RawPipeline {
             session: Session::new(initial_seed),
             dm,
             schema,
+            previous_body: None,
         }
     }
 
@@ -245,7 +255,13 @@ impl RawPipeline {
                     continue;
                 }
                 SessionState::HaveServerKey => {
-                    if body.len() < MIN_BRUTE_FORCE_BODY || self.session.derive_session_key(body, unix_secs).is_none() {
+                    if body.len() < MIN_BRUTE_FORCE_BODY {
+                        continue;
+                    }
+                    let Some(previous) = self.previous_body.replace(body.to_vec()) else {
+                        continue;
+                    };
+                    if self.session.derive_session_key(&[&previous, body], unix_secs).is_none() {
                         continue;
                     }
                 }
@@ -340,9 +356,11 @@ mod tests {
         // 2. next message (outgoing, as in real traffic) under the session pad
         let key = SERVER_KEY ^ client_rand_key(seed_from_unix_secs(t));
         let spad = xorpad::session(key);
-        let req = encode(&[varint(1, 1), bytes(2, vec![7u8; 48])]);
+        let req = encode(&[varint(1, 1), bytes(2, vec![7u8; 160])]);
+        let first = datagram(0, 100, &xorpad::xored(&spad, &req));
+        assert_eq!(p.feed(&first, Direction::Outgoing, t + 1), vec![]);
         let ev = p.feed(
-            &datagram(0, 100, &xorpad::xored(&spad, &req)),
+            &datagram(1, 100, &xorpad::xored(&spad, &req)),
             Direction::Outgoing,
             t + 1,
         );
@@ -384,7 +402,7 @@ mod tests {
         let ev = p.feed(&datagram(2, 7, &[0xff; 16]), Direction::Incoming, t + 3);
         assert!(matches!(ev.as_slice(), [Event::Warning(_)]));
         assert_eq!(p.state(), SessionState::Established);
-        assert_eq!(p.stats().messages, 4);
+        assert_eq!(p.stats().messages, 5);
     }
 
     #[test]
@@ -406,7 +424,7 @@ mod tests {
             t,
         );
         let key = SERVER_KEY ^ client_rand_key(seed_from_unix_secs(t));
-        let body = xorpad::xored(&xorpad::session(key), &encode(&[bytes(1, vec![1u8; 64])]));
+        let body = xorpad::xored(&xorpad::session(key), &encode(&[bytes(1, vec![1u8; 160])]));
         for i in 0..5 {
             let ev = p.feed(&datagram(i, 100, &body), Direction::Outgoing, t + 60);
             assert!(ev.iter().all(|e| matches!(e, Event::Warning(_))), "{ev:?}");

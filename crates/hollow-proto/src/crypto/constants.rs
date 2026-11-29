@@ -16,5 +16,6 @@ pub const RSA_KEY_SIZE: usize = 128;
 pub const DOTNET_EPOCH_OFFSET_SECS: i64 = 62_135_596_800;
 
 /// How far (in seconds, either side) from the capture timestamp to search for
-/// the client's time-seeded random key.
-pub const BRUTE_FORCE_WINDOW_SECS: i64 = 5;
+/// the client's time-seeded random key. The client seeds it when it requests the
+/// token, so a slow server widens the gap (6 s seen on a 3.3 login).
+pub const BRUTE_FORCE_WINDOW_SECS: i64 = 30;

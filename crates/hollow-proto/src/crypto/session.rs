@@ -83,16 +83,20 @@ impl Session {
         Err(last_err)
     }
 
-    /// Try every clock offset in the window; the first pad under which the body
-    /// parses as protobuf is accepted.
-    pub fn derive_session_key(&mut self, encrypted_body: &[u8], unix_secs: i64) -> Option<u64> {
+    /// Try every clock offset in the window; the first pad under which every body
+    /// parses as protobuf is accepted. Pass at least two: a wrong key can parse
+    /// a single body by chance.
+    pub fn derive_session_key(&mut self, encrypted_bodies: &[&[u8]], unix_secs: i64) -> Option<u64> {
         let server = self.server_rand_key?;
         for delta in -BRUTE_FORCE_WINDOW_SECS..=BRUTE_FORCE_WINDOW_SECS {
             let seed = seed_from_unix_secs(unix_secs + delta);
             let crk = client_rand_key(seed);
             let key = server ^ crk;
             let pad = xorpad::session(key);
-            if wire::parse(&xorpad::xored(&pad, encrypted_body)).is_ok() {
+            if encrypted_bodies
+                .iter()
+                .all(|body| wire::parse(&xorpad::xored(&pad, body)).is_ok())
+            {
                 self.client_rand_key = Some(crk);
                 self.session_key = Some(key);
                 self.session_pad = Some(pad);
@@ -172,10 +176,10 @@ mod tests {
         let plain = encode(&[varint(1, 7), bytes(2, vec![1u8; 40]), varint(3, 99)]);
         let enc = xorpad::xored(&xorpad::session(key), &plain);
 
-        assert_eq!(s.derive_session_key(&enc, t + 9), None);
+        assert_eq!(s.derive_session_key(&[&enc], t + 60), None);
         assert_eq!(s.state(), SessionState::HaveServerKey);
 
-        assert_eq!(s.derive_session_key(&enc, t + 3), Some(key));
+        assert_eq!(s.derive_session_key(&[&enc], t + 3), Some(key));
         assert_eq!(s.state(), SessionState::Established);
         assert_eq!(s.found_delta, Some(-3));
         assert_eq!(s.decrypt(&enc), plain);
@@ -187,6 +191,6 @@ mod tests {
         assert!(s.extract_server_rand_key(&[0xff, 0xff, 0xff]).is_err());
         assert!(s.extract_server_rand_key(&encode(&[varint(1, 1)])).is_err());
         assert_eq!(s.state(), SessionState::Initial);
-        assert_eq!(s.derive_session_key(&[0; 64], 0), None);
+        assert_eq!(s.derive_session_key(&[&[0; 64]], 0), None);
     }
 }

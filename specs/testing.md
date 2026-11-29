@@ -64,10 +64,10 @@ everything below the capture backend is testable on any OS without the game.
      (a short bytes field, a varint). XOR it with the initial pad for a test
      seed. Feed → `ServerKeyFound`, `server_rand_key` matches.
   2. Pick `ts`, compute expected `crk` from `CsRandom`, build a valid protobuf
-     body, XOR with `generate(server ^ crk, true)`. Feed with `ts + 3` (inside
-     the ±5 window) → `SessionEstablished`. Feed with `ts + 9` → stays
-     `HaveServerKey`, emits `Warning`.
-  3. Body `< 32` bytes after `HaveServerKey` → not used for brute force.
+     body, XOR with `generate(server ^ crk, true)`. Feed two such bodies with
+     `ts + 3` (inside the ±30 window) → `SessionEstablished` on the second.
+     Feed with `ts + 60` → stays `HaveServerKey`, emits `Warning`.
+  3. Body `< 128` bytes after `HaveServerKey` → not used for brute force.
   4. After `Established`, a body that fails protobuf parse → `Warning`, state
      unchanged (never regress to `Initial`).
 

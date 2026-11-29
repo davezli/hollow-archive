@@ -114,18 +114,21 @@ picks region in the UI, as the reference does.
    base64-decoded value is exactly **128 bytes**. RSA-1024 decrypt it with the
    embedded client private key, **PKCS#1 v1.5 padding**. Result must be 8 bytes →
    `server_rand_key: u64` (LE). State → `HaveServerKey`.
-3. Next incoming message with `body_len >= 32`: brute-force the client key from
+3. Next two messages with `body_len >= 128`: brute-force the client key from
    the packet's capture timestamp `t` (unix seconds):
    ```
-   for delta in -5..=5:
+   for delta in -30..=30:
      seed  = ((t + delta + 62_135_596_800) & 0xFFFF_FFFF) as i32   # .NET ticks-based seed
      rng   = CsRandom::new(seed)                                  # C# System.Random port
      hi    = rng.next_max(i32::MAX) as u32
      crk   = (hi as u64) << 32 | (seed as u32) as u64
      key   = server_rand_key ^ crk
      pad   = xorpad::generate(key, big_endian = true)
-     if protobuf_unknown_fields_parse(body ^ pad).is_ok(): accept
+     if both bodies ^ pad parse as protobuf unknown fields: accept
    ```
+   The client seeds when it requests the token, so a slow server widens the gap
+   (6 s on a 3.3 login, outside the old ±5 s). Two bodies are required because
+   a wrong key can parse a single one by chance.
    State → `Established { pad }`. From here all bodies use the session pad.
 4. Outgoing traffic is never needed for export; we parse it only for KCP state.
 
@@ -189,11 +192,20 @@ pub struct DiscStat   { key: u32, base_value: u32, add_value: u32 }  // add_valu
 ```
 
 Three `bool` fields on discs and two on W-Engines are absent from upstream's
-`datamine.json`; found by inspecting captures against `nap.json` types
-(2026-09-19): disc **5** = lock, **7** = discard tag ("trash"), 10 = probably
-"new/unviewed"; W-Engine **9** = lock, 4 = probably "viewed". Our vendored
-`datamine.json` carries `discInfo.lock/trash` and `weaponInfo.lock` as extra
-optional keys; upstream files without them decode with the flags off.
+`datamine.json`, and their numbers change every patch, so `FlagFields` finds
+them at runtime through `nap.json` (issue #1). Obfuscated names differ between
+versions but match across messages within one dump:
+
+- The two bools discs and W-Engines share by name are lock and the "new" badge.
+  New drops are level 0, so lock is the one set on a levelled item. If neither
+  or both are, every item in that list exports as unlocked.
+- The one bool only discs have is taken to be the discard tag ("trash").
+
+On the 3.2 recording this gives disc lock 5 / discard 10 and W-Engine lock 4
+(198 and 113 locked, 9 discards). The earlier hand mapping (discard 7, W-Engine
+lock 9) picked the "new" badge. On a 3.3 login (253 discs and 121 W-Engines
+locked, 12 discards), sample lock and discard values were checked in-game and
+matched.
 
 Drive disc `id` encodes everything: `rarity = id/10%10 + 1` (3=B,4=A,5=S),
 `slot = id % 10` (1–6), `set = id/100*100`. Substats present on the wire are
