@@ -221,7 +221,7 @@ impl App {
     }
 
     fn captures_dir() -> Option<PathBuf> {
-        datafiles::app_dir("captures")
+        Self::exports_dir().map(|d| d.join("captures"))
     }
 
     fn start(&mut self) {

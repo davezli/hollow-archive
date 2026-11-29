@@ -12,8 +12,9 @@ the app. Only an in-game comparison confirms them.
 
 ## Rules
 
-- Recordings contain the user's login token and inventory. Keep them outside the
-  repo, never commit them, and never attach them to an issue.
+- Recordings contain the user's login token and inventory. Keep them in
+  `Documents\Hollow Archive\captures` (next to the JSON exports, outside the
+  repo), never commit them, and never attach them to an issue.
 - Never overwrite an existing recording.
 - Ask before committing, pushing, releasing, or posting anything.
 - Never relax a check to make it pass.
@@ -49,8 +50,15 @@ no game update since. Otherwise record a new login. The user has to be there:
    prompt:
 
 ```powershell
-Start-Process -FilePath "$PWD\target\release\hollow-archive.exe" -Verb RunAs -ArgumentList '--autostart','--region','<region>','--record',"$HOME\zzz-login-<version>.pcapng"
+$dir = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Hollow Archive\captures'
+New-Item -ItemType Directory -Force $dir | Out-Null
+$out = Join-Path $dir 'zzz-login-<version>.pcapng'
+if (Test-Path $out) { throw "recording already exists: $out" }
+Start-Process -FilePath "$PWD\target\release\hollow-archive.exe" -Verb RunAs -ArgumentList '--autostart','--region','<region>','--record',"`"$out`""
 ```
+
+   The app doesn't create the folder for `--record`, and the inner quotes keep
+   the space in the path from splitting the argument.
 
 4. Ask the user to open the game and log in, then wait for their reply. Don't
    poll. Tell them not to accept an app update, which would replace this build.
