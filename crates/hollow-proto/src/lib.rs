@@ -31,4 +31,7 @@ pub mod vendored {
     pub const NAP: &str = include_str!("../data/nap.json");
     pub const MANIFEST: &str = include_str!("../data/manifest.json");
     pub const NANOKA: &str = include_str!("../data/nanoka.json");
+    /// Item id -> English name, for the items the export lists as materials.
+    /// Unlike the files above, this one isn't replaced by downloads.
+    pub const MATERIALS: &str = include_str!("../data/materials.json");
 }

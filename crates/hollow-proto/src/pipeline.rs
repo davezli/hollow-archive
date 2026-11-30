@@ -5,11 +5,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::crypto::session::Session;
 pub use crate::crypto::session::SessionState;
-use crate::decode::{self, Decoded, FlagFields};
+use crate::decode::{self, Decoded, FlagFields, MaterialFields};
 use crate::envelope;
 use crate::frame;
 use crate::kcp;
-use crate::model::{Agent, DriveDisc, WEngine};
+use crate::model::{Agent, DriveDisc, Material, WEngine};
 use crate::proto::datamine::Datamine;
 use crate::proto::schema::Schema;
 use crate::proto::wire;
@@ -45,6 +45,7 @@ pub enum Event {
     Agents(Vec<Agent>),
     WEngines(Vec<WEngine>),
     Discs(Vec<DriveDisc>),
+    Materials(Vec<Material>),
     UnhandledCommand {
         cmd_id: u16,
         len: usize,
@@ -67,6 +68,7 @@ pub struct Pipeline {
     dm: Datamine,
     schema: Schema,
     flags: FlagFields,
+    materials: Option<MaterialFields>,
     stats: Stats,
     brute_force_failures: u32,
     /// Last large body seen before the session key; each candidate must parse it too.
@@ -85,6 +87,7 @@ impl Pipeline {
             outgoing: kcp::Stream::default(),
             session: Session::new(initial_seed),
             flags: FlagFields::from_schema(&dm, &schema),
+            materials: MaterialFields::from_schema(&schema),
             dm,
             schema,
             stats: Stats::default(),
@@ -204,10 +207,13 @@ impl Pipeline {
             }
         };
         self.schema.unxor_cmd(cmd_id, &mut fields);
-        match decode::decode(&self.dm, &self.flags, cmd_id, &fields) {
+        let decoded = decode::decode(&self.dm, &self.flags, cmd_id, &fields)
+            .or_else(|| self.materials.and_then(|m| m.decode(cmd_id, &fields)));
+        match decoded {
             Some(Decoded::Agents(v)) => events.push(Event::Agents(v)),
             Some(Decoded::WEngines(v)) => events.push(Event::WEngines(v)),
             Some(Decoded::Discs(v)) => events.push(Event::Discs(v)),
+            Some(Decoded::Materials(v)) => events.push(Event::Materials(v)),
             None => events.push(Event::UnhandledCommand { cmd_id, len: dec.len() }),
         }
     }

@@ -1,6 +1,6 @@
-//! `nap.json`: the obfuscated proto schema dumped from the client. We use it for
-//! exactly one thing — the per-field XOR values the client applies on top of
-//! the stream cipher.
+//! `nap.json`: the obfuscated proto schema dumped from the client. It gives the
+//! per-field XOR values the client applies on top of the stream cipher, and the
+//! message shapes used to find what `datamine.json` doesn't map.
 
 use std::collections::HashMap;
 
@@ -57,6 +57,10 @@ impl Schema {
             s.by_name.insert(e.name.clone(), i);
         }
         s
+    }
+
+    pub fn entries(&self) -> &[SchemaEntry] {
+        &self.entries
     }
 
     pub fn by_cmd(&self, cmd_id: u16) -> Option<&SchemaEntry> {

@@ -1,6 +1,7 @@
 //! ID -> name/rarity tables (slim snapshot of nanoka.cc data; see scripts/update-gamedata.py).
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -53,9 +54,38 @@ impl GameData {
     }
 }
 
+/// English name of an exportable material: upgrade materials and Dennies. The
+/// item inventory holds much more, which has no name here.
+pub fn material_name(id: u32) -> Option<&'static str> {
+    static NAMES: LazyLock<BTreeMap<u32, String>> =
+        LazyLock::new(|| serde_json::from_str(crate::vendored::MATERIALS).expect("vendored materials.json is valid"));
+    NAMES.get(&id).map(String::as_str)
+}
+
+/// Whether an id is numbered like an agent upgrade material, so that one without
+/// a name means `materials.json` is behind: skill chips (1001TE), promotion
+/// seals (1002TS), Notorious Hunt (1100NN) and Expert Challenge (1105NN).
+pub fn is_upgrade_material(id: u32) -> bool {
+    matches!(id, 100_100..=100_299 | 110_000..=110_099 | 110_500..=110_599)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_names() {
+        assert_eq!(material_name(10), Some("Denny"));
+        assert_eq!(material_name(100111), Some("Basic Burn Chip"));
+        assert_eq!(material_name(501), None);
+        assert!(is_upgrade_material(100137) && is_upgrade_material(100211) && is_upgrade_material(110516));
+        assert!(!is_upgrade_material(10) && !is_upgrade_material(100941) && !is_upgrade_material(300001));
+
+        // Keys must stay distinct or one count would overwrite another.
+        let all: BTreeMap<u32, String> = serde_json::from_str(crate::vendored::MATERIALS).unwrap();
+        let keys: std::collections::BTreeSet<_> = all.values().map(|n| crate::export::to_good_key(n)).collect();
+        assert_eq!(keys.len(), all.len());
+    }
 
     #[test]
     fn vendored_lookups() {

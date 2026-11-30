@@ -189,7 +189,22 @@ pub struct DressedEquip { uid: u32, slot: u32 }
 pub struct WEngine    { id: u32, uid: u32, level: u32, phase: u32, modification: u32 }
 pub struct DriveDisc  { uid: u32, id: u32, level: u32, main_stat: DiscStat, sub_stats: Vec<DiscStat> }
 pub struct DiscStat   { key: u32, base_value: u32, add_value: u32 }  // add_value == roll count for substats
+pub struct Material   { id: u32, count: u32 }           // one item stack
 ```
+
+**Item inventory (materials and currencies).** The reference doesn't capture it,
+and `datamine.json` maps neither its command nor its fields, so
+`MaterialFields` finds all four at runtime in `nap.json`: it is the one command
+with at least two `map<uint32, …>` fields and one repeated message made of
+exactly an `int32` (the count) and a `uint32` (the item id). If no command or
+more than one fits, nothing is decoded and the export has no `materials` key;
+`patch_check` fails in that case. This gives command 7988 on 3.2 (700 stacks)
+and 9330 on 3.3 (728 stacks); the field numbers differ too. Item 10 is Dennies.
+The list also holds many other items; all are decoded, but only named ones are
+exported (§1.10). Items the response keeps in its maps (Battery Charge appears to be one) are
+not read. It arrives before the last of the other three inventories on both
+versions, so the capture still completes on those three and never waits for it
+(`patch_check` and a replay test check the order).
 
 Three `bool` fields on discs and two on W-Engines are absent from upstream's
 `datamine.json`, and their numbers change every patch, so `FlagFields` finds
@@ -281,13 +296,33 @@ Exact JSON, from `IZOD.hpp` and siblings:
     "level": 60, "modification": 5, "phase": 5,
     "location": "ZhuYuan", "lock": false,
     "id": "zzz_wengine_123456"           // uid
-  }]
+  }],
+  "materials": {                         // ours; same shape as GOOD's `materials`
+    "Denny": 4000000,                    // GOOD key of the English name -> count
+    "BasicBurnChip": 3                   // items you own none of are absent
+  }
 }
 ```
 
+`materials` is omitted when its export toggle is off or nothing was captured, so
+a reader can tell "not captured" from "owns none". A GOOD key keeps ASCII
+letters and digits, uppercases the first of each space-separated word and
+lowercases the rest (`to_good_key`, the same rule as kayco.app's
+`src/goodkey.js`). That is not `toZodKey`: "Marrow-Draining Thorn" becomes
+`MarrowdrainingThorn`.
+
+Names come from `crates/hollow-proto/data/materials.json`, which covers agent
+upgrade materials (skill chips, promotion seals, Notorious Hunt and Expert
+Challenge drops, Hamster Cage Pass, Investigator Logs) and Dennies. It was taken
+from kayco.app's `data/zzz-materials.json`, plus `Denny` for item 10. Items with
+no name there, including W-Engine and Drive Disc materials and other currencies,
+are not exported. nanoka.cc's item list wasn't found, so downloads don't update
+this file; `patch_check` fails when the inventory holds a new upgrade material
+that it lacks.
+
 Export filters in the reference: `minDiscRarity=3, minDiscLevel=0,
 minEngineRarity=3, minEngineLevel=0, minAgentRarity=4, minAgentLevel=0`, plus
-three include toggles. Agent/engine rarity comes from nanoka `rank + 1`.
+three include toggles (we add a fourth for materials). Agent/engine rarity comes from nanoka `rank + 1`.
 
 ---
 
@@ -301,7 +336,7 @@ three include toggles. Agent/engine rarity comes from nanoka `rank + 1`.
 | D4 | Fixture format = **pcapng** (primary), `captured_packets.json` (secondary import) | pcapng can be recorded today with Windows' built-in `pktmon` and inspected in Wireshark, so the whole decode pipeline is developed against one recording per game version — no relaunching the game per debugging session. See §3.4. The reference's JSON dump (`{packets:[{direction:0\|1, timestamp, data:[u8]}]}`) is also accepted for interop. |
 | D5 | Do **not** pad `substats` to 4 entries with `""` keys | The reference does; it's almost certainly a bug ZO tolerates. Emit only real substats; confirm against ZO's importer in E2E (T-E2E-3). If ZO rejects, add padding behind a flag. |
 | D6 | `source: "Hollow Archive"` | ZO shows source; don't impersonate the reference. |
-| D7 | Export settings match the reference's names/defaults, not `data-model.md`'s draft | data-model.md's `min_agent_rank` (mindscape) filter doesn't exist in ZO's ecosystem; drop it. `include_materials` dropped: the reference doesn't capture materials, so there's no known cmd_id/field map. Materials are v2. |
+| D7 | Export settings match the reference's names/defaults, not `data-model.md`'s draft | data-model.md's `min_agent_rank` (mindscape) filter doesn't exist in ZO's ecosystem; drop it. `include_materials` was dropped at first because the reference doesn't capture materials; they were added later as `export_materials`, found through `nap.json` (§1.7). |
 | D8 | Update data files from `zzz_packet_capture`'s GitHub raw URLs | See §1.9. |
 | D9 | Passive capture only — never inject or modify packets | pktmon is observe-only anyway; state it explicitly for ToS/anti-cheat clarity. |
 
@@ -472,7 +507,7 @@ backends are Windows-gated.
 | M4 ✅ (mostly) | egui UI: status/phase banner, counts, export panel (copy/save), error surfaces, region picker, theme | Done 2026-09-18 except the data-file update prompt (moved to M5). Owner completed a live run without docs. |
 | M5 ✅ (partial) | Data-file auto-update from upstream + nanoka (`datafiles.rs`, verified against live upstream 2026-09-18), persisted settings, log panel, save-capture toggle, `pcap` fallback behind a feature flag (compiles against Npcap SDK 1.15; not run-tested), irminsul-style frameless UI with hero art. Exe self-update via GitHub releases (`update.rs` + `release.yml`, added 2026-09-19). | Released as v3.2.0 |
 
-Deferred (tracked, not scheduled): Ec2b live seed derivation; materials export;
+Deferred (tracked, not scheduled): Ec2b live seed derivation;
 running [GracefulDumper](https://github.com/AleXu224/GracefulDumper) ourselves
 to regenerate `nap.json` (only if `zzz_packet_capture` goes unmaintained).
 

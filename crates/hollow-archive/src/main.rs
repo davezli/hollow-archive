@@ -168,10 +168,11 @@ fn headless(cli: Cli) -> Result<()> {
                     acc.absorb(data);
                     let d = &acc.data;
                     eprintln!(
-                        "inventory: {} agents, {} w-engines, {} discs",
+                        "inventory: {} agents, {} w-engines, {} discs, {} materials",
                         d.agents.len(),
                         d.wengines.len(),
-                        d.discs.len()
+                        d.discs.len(),
+                        d.materials.len()
                     );
                     if acc.complete() {
                         session.request_stop();

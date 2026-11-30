@@ -1,4 +1,4 @@
-//! Field-number-driven decoding of the three inventory responses.
+//! Field-number-driven decoding of the inventory responses.
 
 use crate::model::*;
 use crate::proto::datamine::Datamine;
@@ -11,6 +11,7 @@ pub enum Decoded {
     Agents(Vec<Agent>),
     WEngines(Vec<WEngine>),
     Discs(Vec<DriveDisc>),
+    Materials(Vec<Material>),
 }
 
 /// Where the lock / discard flags live. Upstream `datamine.json` doesn't map
@@ -57,6 +58,69 @@ impl FlagFields {
             flags.disc_trash = trash;
         }
         flags
+    }
+}
+
+/// Where the item inventory lives. Upstream `datamine.json` doesn't map this
+/// command at all, so it's found through the schema by its shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaterialFields {
+    pub cmd_id: u16,
+    pub list: u32,
+    pub id: u32,
+    pub count: u32,
+}
+
+impl MaterialFields {
+    /// The item response is the command with at least two uint32-keyed maps and
+    /// one list of messages made of exactly an int32 (the count) and a uint32
+    /// (the item id). `None` unless exactly one command in the schema fits.
+    pub fn from_schema(schema: &Schema) -> Option<Self> {
+        let mut found = schema.entries().iter().filter_map(|e| {
+            let cmd_id = e.cmd_id?;
+            let maps = e
+                .fields
+                .iter()
+                .filter(|f| f.type_name.starts_with("map<uint32,"))
+                .count();
+            if maps < 2 {
+                return None;
+            }
+            let mut lists = e.fields.iter().filter(|f| f.repeated).filter_map(|list| {
+                let [a, b] = &schema.by_name(&list.type_name)?.fields[..] else {
+                    return None;
+                };
+                let (count, id) = if a.type_name == "int32" { (a, b) } else { (b, a) };
+                let fits = count.type_name == "int32" && id.type_name == "uint32" && !count.repeated && !id.repeated;
+                fits.then_some(Self {
+                    cmd_id,
+                    list: list.number,
+                    id: id.number,
+                    count: count.number,
+                })
+            });
+            match (lists.next(), lists.next()) {
+                (Some(m), None) => Some(m),
+                _ => None,
+            }
+        });
+        match (found.next(), found.next()) {
+            (Some(m), None) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub fn decode(&self, cmd_id: u16, fields: &[Field]) -> Option<Decoded> {
+        (cmd_id == self.cmd_id).then(|| {
+            Decoded::Materials(
+                nested(fields, self.list)
+                    .map(|f| Material {
+                        id: u32_field(&f, self.id),
+                        count: u32_field(&f, self.count),
+                    })
+                    .collect(),
+            )
+        })
     }
 }
 
@@ -178,6 +242,7 @@ pub fn disc(dm: &Datamine, lock: u32, trash: u32, f: &[Field]) -> DriveDisc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proto::schema::SchemaField;
     use crate::proto::wire::{message, varint};
 
     /// Field numbers outside the vendored mappings.
@@ -205,6 +270,62 @@ mod tests {
                 disc_trash: 10,
             }
         );
+    }
+
+    #[test]
+    fn vendored_material_fields() {
+        let schema = Schema::from_json(crate::vendored::NAP).unwrap();
+        let m = MaterialFields::from_schema(&schema).unwrap();
+        assert_eq!(m.cmd_id, 7988);
+    }
+
+    /// A schema with one command shaped like the item response per id given.
+    fn item_schema(cmd_ids: &[u16]) -> Schema {
+        let field = |number, type_name: &str, repeated| SchemaField {
+            number,
+            name: format!("f{number}"),
+            type_name: type_name.into(),
+            xor_value: None,
+            is_native_type: !type_name.starts_with("map") && type_name != "Stack",
+            is_enum: false,
+            repeated,
+        };
+        let mut entries = vec![SchemaEntry {
+            name: "Stack".into(),
+            cmd_id: None,
+            fields: vec![field(8, "uint32", false), field(4, "int32", false)],
+        }];
+        entries.extend(cmd_ids.iter().map(|&c| SchemaEntry {
+            name: format!("Cmd{c}"),
+            cmd_id: Some(c),
+            fields: vec![
+                field(1, "uint32", true),
+                field(3, "map<uint32, A>", false),
+                field(6, "map<uint32, B>", false),
+                field(10, "Stack", true),
+            ],
+        }));
+        Schema::from_entries(entries)
+    }
+
+    #[test]
+    fn materials_by_shape() {
+        let m = MaterialFields::from_schema(&item_schema(&[9])).unwrap();
+        assert_eq!((m.cmd_id, m.list, m.id, m.count), (9, 10, 8, 4));
+        let stack = |id, count| message(10, &[varint(4, count), varint(8, id)]);
+        let fields = [stack(10, 4_000_000), varint(1, 7), stack(100110, 3)];
+        let Some(Decoded::Materials(got)) = m.decode(9, &fields) else {
+            panic!()
+        };
+        let got: Vec<_> = got.iter().map(|m| (m.id, m.count)).collect();
+        assert_eq!(got, [(10, 4_000_000), (100110, 3)]);
+        assert_eq!(m.decode(8, &fields), None);
+    }
+
+    #[test]
+    fn materials_need_exactly_one_matching_command() {
+        assert_eq!(MaterialFields::from_schema(&item_schema(&[])), None);
+        assert_eq!(MaterialFields::from_schema(&item_schema(&[9, 11])), None);
     }
 
     #[test]

@@ -81,6 +81,8 @@ Exit code 0 means every automated check passed. For each failure:
 | session key not derived | Wrong region, or the recording missed the login. Otherwise the true key may be outside `BRUTE_FORCE_WINDOW_SECS` (`crypto/constants.rs`): test a wider window locally and see which offset works. The RSA key or game port may also have changed. |
 | decode warnings after the session starts | Likely a wrong session key, or datamine and nap files from a different build. |
 | inventory incomplete | Compare command IDs and field numbers in `datamine.json` with upstream. |
+| material layout is `None`, or materials missing, repeated or late | `MaterialFields::from_schema` in `decode.rs` finds the item response by shape. Compare that message in the new `nap.json` with the last version's. If it now arrives after the other three inventories, `Accumulator::complete` has to wait for it. |
+| upgrade materials missing from materials.json | Add each new ID's English name to `crates/hollow-proto/data/materials.json`. kayco's `data/zzz-materials.json` gets them in its patch bake. |
 | flag layout or lock undetermined | The assumptions in `FlagFields` or `lock_field` may no longer hold. Compare the bool fields in `nap.json` and the printed candidate counts. "Undetermined" is also expected when the account has no locked levelled item in that list, so ask the user. |
 | items have no name | `nanoka.json` is behind. Unnamed agents and W-Engines are dropped from the export. |
 | unknown disc stats | Add the new ID to `stat_key` in `export.rs`. |
@@ -89,6 +91,9 @@ Also point out lock or discard totals that differ sharply from the last check,
 and any discard that is locked or equipped.
 
 ## 4. In-game comparison
+
+Ask the user to compare the printed material counts too. They are as of the
+recording, so anything spent or earned since will differ.
 
 Give the user the sample items the tool printed, in plain words with in-game
 names, and ask them to check each one's lock or discard state and the total

@@ -1,8 +1,8 @@
 # Hollow Archive
 
-Exports your Zenless Zone Zero Agents, W-Engines and Drive Discs by watching
-the game's own login traffic. No game files are touched and nothing is injected
-into the game.
+Exports your Zenless Zone Zero Agents, W-Engines, Drive Discs and material
+counts by watching the game's own login traffic. No game files are touched and
+nothing is injected into the game.
 
 **What to do with the export:**
 
@@ -31,6 +31,11 @@ whose `datamine.json` / `nap.json` we also consume. App shell modelled on
      **Paste from clipboard** imports it; or
    - press **Copy to clipboard** (or **Save JSON file**) and paste into
      Zenless Optimizer's import.
+
+Material counts are in the export's `materials` object, shaped as in the GOOD
+format: `{"BasicBurnChip": 3, "Denny": 4000000}`. It covers agent upgrade
+materials and Dennies, not the rest of the item inventory; turn it off under the
+export filters.
 
 The export goes by clipboard or file only. Nothing is uploaded by this app, and
 kayco.app processes it in your browser.

@@ -49,6 +49,7 @@ fn collect(events: &[Event]) -> PlayerData {
             Event::Agents(v) => d.agents.extend(v.iter().cloned()),
             Event::WEngines(v) => d.wengines.extend(v.iter().cloned()),
             Event::Discs(v) => d.discs.extend(v.iter().cloned()),
+            Event::Materials(v) => d.materials.extend(v.iter().cloned()),
             _ => {}
         }
     }
@@ -102,6 +103,28 @@ fn handshake_then_all_three_inventories() {
         let warnings: Vec<_> = events.iter().filter(|e| matches!(e, Event::Warning(_))).collect();
         assert!(warnings.is_empty(), "{}: {warnings:?}", path.display());
         assert_eq!(p.stats().kcp_gaps, 0);
+    }
+}
+
+#[test]
+fn materials_arrive_before_the_capture_is_complete() {
+    for path in fixtures() {
+        let packets = fixture::read(&path).unwrap();
+        let (events, _) = run(&packets, region_of(&path));
+        // Dennies (item 10) are on every account.
+        assert!(
+            collect(&events).materials.iter().any(|m| m.id == 10),
+            "{}",
+            path.display()
+        );
+        // The app stops once agents, W-Engines and discs are in, so materials
+        // must not be the last to arrive.
+        let first = |pred: &dyn Fn(&Event) -> bool| events.iter().position(pred).unwrap();
+        let materials = first(&|e| matches!(e, Event::Materials(_)));
+        let complete = first(&|e| matches!(e, Event::Agents(_)))
+            .max(first(&|e| matches!(e, Event::WEngines(_))))
+            .max(first(&|e| matches!(e, Event::Discs(_))));
+        assert!(materials < complete, "{}", path.display());
     }
 }
 

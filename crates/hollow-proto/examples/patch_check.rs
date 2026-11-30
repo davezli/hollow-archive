@@ -5,17 +5,23 @@
 //!
 //! Without a data dir the files built into the crate are used.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use hollow_proto::decode::FlagFields;
+use hollow_proto::decode::{FlagFields, MaterialFields};
 use hollow_proto::export::{export, stat_key, ExportSettings, ZodDisc, ZodWEngine};
-use hollow_proto::gamedata::GameData;
+use hollow_proto::gamedata::{is_upgrade_material, material_name, GameData};
 use hollow_proto::model::PlayerData;
 use hollow_proto::pipeline::RawPipeline;
 use hollow_proto::proto::datamine::Datamine;
 use hollow_proto::proto::schema::Schema;
 use hollow_proto::proto::wire::{self, Field};
 use hollow_proto::{fixture, vendored, Event, Pipeline};
+
+/// Easy to find in the in-game inventory. Item ids don't change between versions:
+/// Dennies, Senior and Official Investigator Logs, Basic and Advanced Burn
+/// Chips, Hamster Cage Pass.
+const SAMPLE_MATERIALS: [u32; 6] = [10, 300003, 300002, 100111, 100121, 100941];
 
 fn value(item: &[Field], number: u32) -> u64 {
     item.iter()
@@ -110,16 +116,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         failures.push("expected exactly one discs-only bool (discard)".into());
     }
 
+    let layout = MaterialFields::from_schema(&Schema::from_json(&nap)?);
+    println!("material layout: {layout:?}");
+    if layout.is_none() {
+        failures.push("expected exactly one command shaped like the item inventory".into());
+    }
+
     // The same decode the app runs.
     let mut pipeline = Pipeline::new(seed, dm.clone(), Schema::from_json(&nap)?);
     let mut data = PlayerData::default();
     let (mut delta, mut warnings) = (None, 0);
+    let mut materials_late = false;
     for event in fixture::replay(&mut pipeline, &packets) {
         match event {
             Event::SessionEstablished { clock_delta } => delta = Some(clock_delta),
             Event::Agents(v) => data.agents.extend(v),
             Event::WEngines(v) => data.wengines.extend(v),
             Event::Discs(v) => data.discs.extend(v),
+            Event::Materials(v) => {
+                // The app stops once the other three are in.
+                materials_late |= !data.agents.is_empty() && !data.wengines.is_empty() && !data.discs.is_empty();
+                data.materials.extend(v);
+            }
             Event::Warning(w) => {
                 warnings += 1;
                 if warnings <= 5 {
@@ -134,10 +152,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         pipeline.stats().kcp_gaps
     );
     println!(
-        "decoded: {} agents, {} W-Engines, {} discs",
+        "decoded: {} agents, {} W-Engines, {} discs, {} item stacks",
         data.agents.len(),
         data.wengines.len(),
-        data.discs.len()
+        data.discs.len(),
+        data.materials.len()
     );
     if delta.is_none() {
         failures.push("session key not derived".into());
@@ -147,6 +166,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if data.agents.is_empty() || data.wengines.is_empty() || data.discs.is_empty() {
         failures.push("inventory incomplete".into());
+    }
+
+    // A wrong command or swapped fields show up as repeated ids or no Dennies.
+    let count_of = |id| data.materials.iter().find(|m| m.id == id).map(|m| m.count);
+    let ids: HashSet<_> = data.materials.iter().map(|m| m.id).collect();
+    if count_of(10).is_none() {
+        failures.push("materials missing, or without Dennies (item 10)".into());
+    }
+    if ids.len() != data.materials.len() {
+        failures.push("material ids repeat".into());
+    }
+    let unnamed: Vec<_> = ids
+        .iter()
+        .filter(|&&id| is_upgrade_material(id) && material_name(id).is_none())
+        .collect();
+    if !unnamed.is_empty() {
+        failures.push(format!("upgrade materials missing from materials.json: {unnamed:?}"));
+    }
+    println!(
+        "materials in the export: {}",
+        ids.iter().filter(|&&id| material_name(id).is_some()).count()
+    );
+    if materials_late {
+        failures.push("materials arrive after the other inventories, so the app would stop without them".into());
     }
 
     // Raw items, to see every lock candidate and not just the chosen one.
@@ -227,8 +270,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         describe_engine,
     );
 
+    println!("  material counts:");
+    for id in SAMPLE_MATERIALS {
+        let count = count_of(id).map_or("none".into(), |c| c.to_string());
+        println!("    {} [{id}]: {count}", material_name(id).unwrap_or("?"));
+    }
+
     if failures.is_empty() {
-        println!("PASS (lock and discard still need the in-game comparison)");
+        println!("PASS (lock, discard and material counts still need the in-game comparison)");
         Ok(())
     } else {
         for f in &failures {

@@ -281,6 +281,7 @@ impl Accumulator {
             Event::Agents(v) => self.data.agents.extend(v.iter().cloned()),
             Event::WEngines(v) => self.data.wengines.extend(v.iter().cloned()),
             Event::Discs(v) => self.data.discs.extend(v.iter().cloned()),
+            Event::Materials(v) => self.data.materials.extend(v.iter().cloned()),
             _ => return false,
         }
         true

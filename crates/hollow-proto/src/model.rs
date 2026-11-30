@@ -91,12 +91,22 @@ impl DriveDisc {
     }
 }
 
+/// One stack from the item inventory: materials, currencies and other items
+/// counted by game item id (10 is Dennies).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Material {
+    pub id: u32,
+    pub count: u32,
+}
+
 /// Everything captured from one login.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayerData {
     pub agents: Vec<Agent>,
     pub wengines: Vec<WEngine>,
     pub discs: Vec<DriveDisc>,
+    #[serde(default)]
+    pub materials: Vec<Material>,
 }
 
 #[cfg(test)]

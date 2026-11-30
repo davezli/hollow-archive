@@ -9,6 +9,7 @@ use std::time::Duration;
 use egui::{Align, Align2, Color32, FontFamily, FontId, Layout, Mesh, Pos2, Rect, RichText, Shape, UiBuilder, Vec2};
 use egui_material_icons::icons as ic;
 use hollow_proto::export::{export, ExportSettings};
+use hollow_proto::gamedata::material_name;
 use hollow_proto::Event;
 use serde::{Deserialize, Serialize};
 
@@ -350,10 +351,11 @@ impl App {
                     if self.acc.absorb(data) {
                         let d = &self.acc.data;
                         self.log(format!(
-                            "inventory: {} agents, {} w-engines, {} discs",
+                            "inventory: {} agents, {} w-engines, {} discs, {} materials",
                             d.agents.len(),
                             d.wengines.len(),
-                            d.discs.len()
+                            d.discs.len(),
+                            d.materials.len()
                         ));
                         if self.acc.complete() && self.phase != Phase::Done {
                             self.phase = Phase::Done;
@@ -610,6 +612,10 @@ impl App {
             ("Agents", d.agents.len()),
             ("W-Engines", d.wengines.len()),
             ("Drive Discs", d.discs.len()),
+            (
+                "Materials",
+                d.materials.iter().filter(|m| material_name(m.id).is_some()).count(),
+            ),
         ] {
             ui.horizontal(|ui| {
                 ui.add_space(14.0);
@@ -794,6 +800,7 @@ impl App {
                                 3,
                             );
                         });
+                    ui.checkbox(&mut s.export_materials, "Material counts");
                     ui.checkbox(
                         &mut s.pad_substats,
                         "Pad discs to 4 substats (zzz_packet_capture style)",

@@ -1,18 +1,23 @@
 //! Zenless Optimizer "ZOD" v1 export. Shape copied from zzz_packet_capture
-//! `src/serialization/zod/*` — see specs/implementation.md §1.10.
+//! `src/serialization/zod/*` — see specs/implementation.md §1.10. `materials`
+//! is our addition, shaped like the one in the GOOD format.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::gamedata::GameData;
+use crate::gamedata::{material_name, GameData};
 use crate::model::{skill_type, PlayerData};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// Saved with the app's settings: `default` keeps an older save, which lacks
+// newer keys, from failing to load.
+#[serde(default)]
 pub struct ExportSettings {
     pub export_agents: bool,
     pub export_discs: bool,
     pub export_wengines: bool,
+    pub export_materials: bool,
     pub min_agent_rarity: u32,
     pub min_agent_level: u32,
     pub min_disc_rarity: u32,
@@ -30,6 +35,7 @@ impl Default for ExportSettings {
             export_agents: true,
             export_discs: true,
             export_wengines: true,
+            export_materials: true,
             min_agent_rarity: 4,
             min_agent_level: 0,
             min_disc_rarity: 3,
@@ -102,6 +108,10 @@ pub struct Zod {
     pub discs: Option<Vec<ZodDisc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wengines: Option<Vec<ZodWEngine>>,
+    /// As in GOOD: material name key -> owned count. Items you have none of are
+    /// absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materials: Option<BTreeMap<String, u32>>,
 }
 
 pub const SOURCE: &str = "Hollow Archive";
@@ -160,6 +170,27 @@ pub fn to_zod_key(name: &str) -> String {
             at_word_start = false;
         } else {
             out.push(c);
+        }
+    }
+    out
+}
+
+/// A GOOD key, as Genshin Optimizer and kayco.app derive it: keep ASCII letters
+/// and digits, uppercase the first one of each space-separated word and
+/// lowercase the rest. Unlike [`to_zod_key`], inner capitals are not kept.
+pub fn to_good_key(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut at_word_start = true;
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(if at_word_start {
+                c.to_ascii_uppercase()
+            } else {
+                c.to_ascii_lowercase()
+            });
+            at_word_start = false;
+        } else if c.is_whitespace() {
+            at_word_start = true;
         }
     }
     out
@@ -269,6 +300,18 @@ pub fn export(data: &PlayerData, gd: &GameData, s: &ExportSettings) -> Zod {
             .collect()
     });
 
+    // Left out, not empty, when nothing was captured: an empty object would
+    // read as "you own none".
+    let materials = s
+        .export_materials
+        .then(|| {
+            data.materials
+                .iter()
+                .filter_map(|m| Some((to_good_key(material_name(m.id)?), m.count)))
+                .collect::<BTreeMap<_, _>>()
+        })
+        .filter(|m| !m.is_empty());
+
     Zod {
         format: "ZOD".into(),
         version: 1,
@@ -276,6 +319,7 @@ pub fn export(data: &PlayerData, gd: &GameData, s: &ExportSettings) -> Zod {
         characters,
         discs,
         wengines,
+        materials,
     }
 }
 
@@ -367,7 +411,64 @@ mod tests {
                     trash: true,
                 },
             ],
+            materials: vec![
+                Material { id: 100110, count: 3 },
+                Material {
+                    id: 10,
+                    count: 4_000_000,
+                },
+                Material { id: 501, count: 20 },
+            ],
         }
+    }
+
+    #[test]
+    fn good_keys() {
+        for (name, key) in [
+            ("Basic Burn Chip", "BasicBurnChip"),
+            ("Pioneer's Certification Seal", "PioneersCertificationSeal"),
+            (
+                "Higher Dimensional Data: Crimson Awe",
+                "HigherDimensionalDataCrimsonAwe",
+            ),
+            ("Marrow-Draining Thorn", "MarrowdrainingThorn"),
+            ("Agent EXP II", "AgentExpIi"),
+        ] {
+            assert_eq!(to_good_key(name), key, "{name}");
+        }
+    }
+
+    #[test]
+    fn materials_by_good_key() {
+        let gd = GameData::vendored();
+        let z = export(&sample(), &gd, &ExportSettings::default());
+        let json = serde_json::to_string(&z).unwrap();
+        // item 501 has no name, so it is left out
+        assert!(
+            json.ends_with(r#""materials":{"BasicPhysicalChip":3,"Denny":4000000}}"#),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<Zod>(&json).unwrap(), z);
+
+        let off = ExportSettings {
+            export_materials: false,
+            ..Default::default()
+        };
+        assert!(export(&sample(), &gd, &off).materials.is_none());
+        let none_captured = PlayerData {
+            materials: Vec::new(),
+            ..sample()
+        };
+        let z = export(&none_captured, &gd, &ExportSettings::default());
+        assert!(!serde_json::to_string(&z).unwrap().contains("materials"));
+    }
+
+    #[test]
+    fn older_saved_settings_keep_their_values() {
+        let old = r#"{"export_discs":false,"min_disc_level":9}"#;
+        let s: ExportSettings = serde_json::from_str(old).unwrap();
+        assert!(!s.export_discs && s.export_materials);
+        assert_eq!((s.min_disc_level, s.min_agent_rarity), (9, 4));
     }
 
     #[test]
