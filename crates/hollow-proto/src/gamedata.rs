@@ -62,11 +62,11 @@ pub fn material_name(id: u32) -> Option<&'static str> {
     NAMES.get(&id).map(String::as_str)
 }
 
-/// Whether an id is numbered like an agent upgrade material, so that one without
+/// Whether an id is numbered like an upgrade material, so that one without
 /// a name means `materials.json` is behind: skill chips (1001TE), promotion
-/// seals (1002TS), Notorious Hunt (1100NN) and Expert Challenge (1105NN).
+/// seals (1002TS), W-Engine components (1010TS), Notorious Hunt (1100NN) and Expert Challenge (1105NN).
 pub fn is_upgrade_material(id: u32) -> bool {
-    matches!(id, 100_100..=100_299 | 110_000..=110_099 | 110_500..=110_599)
+    matches!(id, 100_100..=100_299 | 101_000..=101_099 | 110_000..=110_099 | 110_500..=110_599)
 }
 
 #[cfg(test)]
@@ -79,6 +79,8 @@ mod tests {
         assert_eq!(material_name(100111), Some("Basic Burn Chip"));
         assert_eq!(material_name(501), None);
         assert!(is_upgrade_material(100137) && is_upgrade_material(100211) && is_upgrade_material(110516));
+        assert!(is_upgrade_material(101036));
+        assert_eq!(material_name(101020), Some("Reinforced Attack Component"));
         assert!(!is_upgrade_material(10) && !is_upgrade_material(100941) && !is_upgrade_material(300001));
 
         // Keys must stay distinct or one count would overwrite another.

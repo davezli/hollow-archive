@@ -33,9 +33,9 @@ whose `datamine.json` / `nap.json` we also consume. App shell modelled on
      Zenless Optimizer's import.
 
 Material counts are in the export's `materials` object, shaped as in the GOOD
-format: `{"BasicBurnChip": 3, "Denny": 4000000}`. It covers agent upgrade
-materials and Dennies, not the rest of the item inventory; turn it off under the
-export filters.
+format: `{"BasicBurnChip": 3, "Denny": 4000000}`. It covers agent and W-Engine
+upgrade materials and Dennies, not the rest of the item inventory; turn it off
+under the export filters.
 
 The export goes by clipboard or file only. Nothing is uploaded by this app, and
 kayco.app processes it in your browser.

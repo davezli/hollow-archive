@@ -20,8 +20,8 @@ use hollow_proto::{fixture, vendored, Event, Pipeline};
 
 /// Easy to find in the in-game inventory. Item ids don't change between versions:
 /// Dennies, Senior and Official Investigator Logs, Basic and Advanced Burn
-/// Chips, Hamster Cage Pass.
-const SAMPLE_MATERIALS: [u32; 6] = [10, 300003, 300002, 100111, 100121, 100941];
+/// Chips, Hamster Cage Pass, W-Engine Power Supply.
+const SAMPLE_MATERIALS: [u32; 7] = [10, 300003, 300002, 100111, 100121, 100941, 301002];
 
 fn value(item: &[Field], number: u32) -> u64 {
     item.iter()

@@ -313,10 +313,13 @@ lowercases the rest (`to_good_key`, the same rule as kayco.app's
 
 Names come from `crates/hollow-proto/data/materials.json`, which covers agent
 upgrade materials (skill chips, promotion seals, Notorious Hunt and Expert
-Challenge drops, Hamster Cage Pass, Investigator Logs) and Dennies. It was taken
-from kayco.app's `data/zzz-materials.json`, plus `Denny` for item 10. Items with
-no name there, including W-Engine and Drive Disc materials and other currencies,
-are not exported. nanoka.cc's item list wasn't found, so downloads don't update
+Challenge drops, Hamster Cage Pass, Investigator Logs), W-Engine components and
+EXP items, and Dennies. It was taken from kayco.app's `data/zzz-materials.json`,
+plus `Denny` for item 10. kayco has no IDs for the EXP items (301001–301003), so
+those were matched to in-game counts in a 3.3 recording. Items with no name
+there, including Drive Disc materials, other currencies and the wildcards
+(Prototype Seal, Original Chip, Master Component; IDs unknown), are not
+exported. nanoka.cc's item list wasn't found, so downloads don't update
 this file; `patch_check` fails when the inventory holds a new upgrade material
 that it lacks.
 
