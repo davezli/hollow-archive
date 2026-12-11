@@ -9,6 +9,9 @@ nothing is injected into the game.
 - **[Drive Disc Triage](https://kayco.app/zzz/disc-triage)** on kayco.app sorts
   every disc you own into *lock* or *discard*, checked against every agent on
   your roster. One click from the app: **Triage discs on kayco.app**.
+- **[Build Rater](https://kayco.app/zzz/build-rater)** on kayco.app scores the
+  Drive Discs each agent is wearing out of 100 and points to better ones you
+  own. One click from the app: **Rate builds on kayco.app**.
 - **[Zenless Optimizer](https://zzz.frzyc.com/)** builds optimal disc loadouts
   per agent.
 - The rest of [kayco.app's ZZZ tools](https://kayco.app/) (Area Patrol
@@ -28,7 +31,9 @@ whose `datamine.json` / `nap.json` we also consume. App shell modelled on
 4. When the status reads **DONE**, either:
    - press **Triage discs on kayco.app**: it copies the export and opens
      [Drive Disc Triage](https://kayco.app/zzz/disc-triage), where
-     **Paste from clipboard** imports it; or
+     **Paste from clipboard** imports it;
+   - press **Rate builds on kayco.app**, which does the same for the
+     [Build Rater](https://kayco.app/zzz/build-rater); or
    - press **Copy to clipboard** (or **Save JSON file**) and paste into
      Zenless Optimizer's import.
 

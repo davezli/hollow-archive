@@ -21,6 +21,8 @@ use crate::update::{self, AppUpdate};
 /// Drive Disc Triage on kayco.app, the web tool built on this exporter's output.
 /// `from` makes the page open its import box and offer a clipboard paste.
 const TRIAGE_URL: &str = "https://kayco.app/zzz/disc-triage?from=hollow-archive";
+/// The Build Rater on kayco.app: grades each agent's equipped discs. Same handoff.
+const RATER_URL: &str = "https://kayco.app/zzz/build-rater?from=hollow-archive";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
@@ -712,6 +714,7 @@ impl App {
         let mut save = false;
         let mut toggle = false;
         let mut triage = false;
+        let mut rate = false;
         Self::heading(ui, "Export", |ui| {
             if theme::icon_button(ui, ic::ICON_TUNE, "Export filters").clicked() {
                 toggle = true;
@@ -748,6 +751,18 @@ impl App {
                     .clicked()
                 {
                     triage = true;
+                }
+                let btn = egui::Button::new(
+                    RichText::new(format!("{} Rate builds on kayco.app", ic::ICON_OPEN_IN_NEW)).small(),
+                );
+                if ui
+                    .add(btn)
+                    .on_hover_text(
+                        "Copies the export and opens the Build Rater, which scores each agent's equipped discs",
+                    )
+                    .clicked()
+                {
+                    rate = true;
                 }
             });
         });
@@ -814,17 +829,10 @@ impl App {
             self.toast(ui.ctx(), "Copied. Paste into Zenless Optimizer or kayco.app.");
         }
         if triage {
-            // The export travels by clipboard; the page only learns where the
-            // visitor came from, and opens its import box with a paste button.
-            let json = self.export_json();
-            ui.ctx().copy_text(json);
-            match crate::browser::open(TRIAGE_URL) {
-                Ok(()) => self.toast(ui.ctx(), "Copied. In the browser, press Paste from clipboard."),
-                Err(e) => self.toast(
-                    ui.ctx(),
-                    format!("Copied, but the browser did not open ({e}). Paste at kayco.app/zzz/disc-triage."),
-                ),
-            }
+            self.hand_off_to_kayco(ui.ctx(), TRIAGE_URL, "kayco.app/zzz/disc-triage");
+        }
+        if rate {
+            self.hand_off_to_kayco(ui.ctx(), RATER_URL, "kayco.app/zzz/build-rater");
         }
         if save {
             let name = format!("zzz_export_{}.json", chrono::Local::now().format("%Y-%m-%d_%H-%M"));
@@ -838,6 +846,21 @@ impl App {
                     Err(e) => self.toast(ui.ctx(), format!("Save failed: {e}")),
                 }
             }
+        }
+    }
+
+    /// Copy the export and open a kayco.app tool. The export travels by
+    /// clipboard, never in the URL; the page only learns where the visitor came
+    /// from, and opens its import box with a paste button.
+    fn hand_off_to_kayco(&mut self, ctx: &egui::Context, url: &str, shown: &str) {
+        let json = self.export_json();
+        ctx.copy_text(json);
+        match crate::browser::open(url) {
+            Ok(()) => self.toast(ctx, "Copied. In the browser, press Paste from clipboard."),
+            Err(e) => self.toast(
+                ctx,
+                format!("Copied, but the browser did not open ({e}). Paste at {shown}."),
+            ),
         }
     }
 
