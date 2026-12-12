@@ -2,7 +2,8 @@
 
 Exports your Zenless Zone Zero Agents, W-Engines, Drive Discs and material
 counts by watching the game's own login traffic. No game files are touched and
-nothing is injected into the game.
+nothing is injected into the game. It's an unofficial fan project, not
+affiliated with or endorsed by HoYoverse, so use it at your own discretion.
 
 **What to do with the export:**
 
@@ -16,6 +17,10 @@ nothing is injected into the game.
   per agent.
 - The rest of [kayco.app's ZZZ tools](https://kayco.app/) (Area Patrol
   Recommender, Drive Disc Stat Guide, roster tracker) read the same file.
+
+kayco.app is made by the same developer as Hollow Archive, which is why it has
+its own buttons. **Copy to clipboard** and **Save JSON file** work for any tool
+that reads the export.
 
 Protocol handling is a Rust port of
 [AleXu224/zzz_packet_capture](https://github.com/AleXu224/zzz_packet_capture) (MIT),
