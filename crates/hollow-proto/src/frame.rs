@@ -6,6 +6,10 @@ pub struct Udp<'a> {
     pub src_port: u16,
     pub dst_port: u16,
     pub payload: &'a [u8],
+    /// The headers promise more bytes than were captured: the capture cut the
+    /// packet short (pktmon keeps at most 9000 bytes, and a NIC that coalesces
+    /// UDP datagrams can hand it a much larger unit).
+    pub clipped: bool,
 }
 
 const ETH_IPV4: u16 = 0x0800;
@@ -74,6 +78,7 @@ pub fn udp(seg: &[u8]) -> Option<Udp<'_>> {
         src_port,
         dst_port,
         payload: seg.get(8..end)?,
+        clipped: len > seg.len(),
     })
 }
 
@@ -111,6 +116,16 @@ mod tests {
         let mut f = build(false, b"abc");
         f.extend_from_slice(&[0; 20]);
         assert_eq!(ethernet(&f).unwrap().payload, b"abc");
+    }
+
+    #[test]
+    fn clipped_capture_is_flagged() {
+        let f = build(false, &[7u8; 64]);
+        assert!(!ethernet(&f).unwrap().clipped);
+        let cut = &f[..f.len() - 20];
+        let u = ethernet(cut).unwrap();
+        assert!(u.clipped);
+        assert_eq!(u.payload, &[7u8; 44][..]);
     }
 
     #[test]

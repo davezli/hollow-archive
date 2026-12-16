@@ -1,7 +1,7 @@
 //! mihoyo-flavoured KCP: 28-byte segment header (stock KCP + 4-byte `token`),
 //! little-endian. Passive reassembly of PUSH segments into messages.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const HEADER_SIZE: usize = 28;
 pub const CMD_PUSH: u8 = 81;
@@ -67,16 +67,27 @@ pub struct Stream {
     rcv_queue: VecDeque<Segment>,
     rcv_nxt: u32,
     rcv_nxt_known: bool,
+    /// The first sequence number seen; the stream starts here.
+    start_sn: u32,
+    /// Segments from before `start_sn` already handed out (so copies are skipped).
+    early: BTreeSet<u32>,
     /// Number of times the buffer overflowed and we skipped ahead (lost data).
     pub gaps: u32,
+    /// Whole messages that arrived after a later one had started the stream
+    /// (reordered by the network or the capture) and were handed out late.
+    pub late: u32,
 }
 
 impl Stream {
     /// Upper bound on out-of-order segments kept before we assume loss and skip ahead.
     pub const MAX_RCV_BUF: usize = 1024;
+    /// How far before the first sequence number seen a segment may be and
+    /// still be handed out late.
+    pub const LATE_WINDOW: u32 = 256;
 
     /// Feed one UDP datagram (one or more KCP segments). Returns complete messages.
     pub fn feed(&mut self, mut data: &[u8]) -> Vec<Vec<u8>> {
+        let mut late = Vec::new();
         while let Some(h) = Header::parse(data) {
             let rest = &data[HEADER_SIZE..];
             let len = h.len as usize;
@@ -86,7 +97,16 @@ impl Stream {
             if h.cmd == CMD_PUSH && len > 0 {
                 if !self.rcv_nxt_known {
                     self.rcv_nxt = h.sn;
+                    self.start_sn = h.sn;
                     self.rcv_nxt_known = true;
+                }
+                // A one-segment message from just before the first segment we
+                // saw: the stream started on a reordered packet. Hand it out
+                // on its own rather than dropping it as old.
+                let before_start = self.start_sn.wrapping_sub(h.sn);
+                if h.frg == 0 && before_start > 0 && before_start <= Self::LATE_WINDOW && self.early.insert(h.sn) {
+                    late.push(rest[..len].to_vec());
+                    self.late += 1;
                 }
                 let diff = h.sn.wrapping_sub(self.rcv_nxt) as i32;
                 if diff >= 0 && !self.rcv_buf.contains_key(&h.sn) {
@@ -108,7 +128,8 @@ impl Stream {
             }
             data = &rest[len..];
         }
-        self.drain()
+        late.extend(self.drain());
+        late
     }
 
     /// Segments received past a missing one, waiting for it to arrive. A
@@ -270,6 +291,40 @@ mod tests {
             }
         }
         assert_eq!(s.gaps, 1);
+    }
+
+    #[test]
+    fn message_from_before_the_first_segment_is_handed_out_late() {
+        let mut s = Stream::default();
+        // sn 1 overtakes sn 0, so the stream starts at 1.
+        assert_eq!(s.feed(&seg(1, 0, b"second")), vec![b"second".to_vec()]);
+        assert_eq!(s.feed(&seg(0, 0, b"first")), vec![b"first".to_vec()]);
+        assert_eq!(s.late, 1);
+        // a copy of it (another capture component, or a retransmit) is skipped
+        assert!(s.feed(&seg(0, 0, b"first")).is_empty());
+        // fragments from before the start can't be put together, so they're dropped
+        assert!(s.feed(&seg(u32::MAX, 1, b"frag")).is_empty());
+        assert_eq!(s.feed(&seg(2, 0, b"third")), vec![b"third".to_vec()]);
+        assert_eq!(s.late, 1);
+    }
+
+    #[test]
+    fn clipped_coalesced_copy_and_full_copies_merge() {
+        // One capture component sees a coalesced unit clipped partway through
+        // sn 2; another sees each datagram whole. Fed both, nothing is lost.
+        let mut s = Stream::default();
+        let mut unit = Vec::new();
+        for sn in 0..4 {
+            unit.extend(seg(sn, 0, &[sn as u8; 100]));
+        }
+        unit.truncate(2 * (HEADER_SIZE + 100) + 50);
+        let got = s.feed(&unit);
+        assert_eq!(got.len(), 2);
+        assert!(s.feed(&seg(0, 0, &[0; 100])).is_empty());
+        assert!(s.feed(&seg(1, 0, &[1; 100])).is_empty());
+        assert_eq!(s.feed(&seg(2, 0, &[2; 100])), vec![vec![2u8; 100]]);
+        assert_eq!(s.feed(&seg(3, 0, &[3; 100])), vec![vec![3u8; 100]]);
+        assert_eq!((s.pending(), s.gaps, s.late), (0, 0, 0));
     }
 
     #[test]

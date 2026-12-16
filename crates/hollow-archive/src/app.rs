@@ -372,7 +372,7 @@ impl App {
     fn counters(&self) -> String {
         let messages: u32 = self.commands.values().map(|(n, _)| n).sum();
         format!(
-            "{}; {} other game messages after the session key ({} kinds)",
+            "{}; {} other game messages ({} kinds)",
             self.diag.summary(),
             messages,
             self.commands.len()
