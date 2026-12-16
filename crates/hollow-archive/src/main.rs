@@ -8,6 +8,7 @@ mod app;
 mod browser;
 mod capture;
 mod datafiles;
+mod redact;
 mod theme;
 mod update;
 
@@ -134,16 +135,20 @@ fn headless(cli: Cli) -> Result<()> {
     let mut acc = Accumulator::default();
     let mut state = SessionState::Initial;
     let mut warnings = 0usize;
+    let mut last_diag = capture::Diagnostics::default();
+    let redactor = redact::Redactor::from_env();
 
     for ev in session.events.iter() {
         match ev {
             CaptureEvent::Listening => eprintln!("listening on UDP {}", hollow_proto::GAME_PORT),
             CaptureEvent::GameTrafficSeen => eprintln!("game traffic detected"),
-            CaptureEvent::Progress { datagrams } => {
+            CaptureEvent::Progress(d) => {
+                last_diag = d;
                 if cli.verbose {
-                    eprintln!("{datagrams} datagrams");
+                    eprintln!("{}", d.summary());
                 }
             }
+            CaptureEvent::Note(n) => eprintln!("{}", redactor.apply(&n)),
             CaptureEvent::Pipeline(ev) => match &ev {
                 Event::ServerKeyFound => {
                     state = SessionState::HaveServerKey;
@@ -180,12 +185,13 @@ fn headless(cli: Cli) -> Result<()> {
                 }
             },
             CaptureEvent::Recorded(p) => eprintln!("recording written to {}", p.display()),
-            CaptureEvent::Error(e) => eprintln!("error: {e}"),
+            CaptureEvent::Error(e) => eprintln!("error: {}", redactor.apply(&e)),
             CaptureEvent::Stopped => break,
         }
     }
 
     eprintln!("done: state={state:?} warnings={warnings}");
+    eprintln!("{}", last_diag.summary());
     if state != SessionState::Established {
         bail!("session key was never derived — wrong region, or the login handshake was not observed");
     }

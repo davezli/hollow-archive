@@ -27,6 +27,26 @@ cluttered layout? no dark mode?) rather than assuming.
   Windows walkthrough before calling v1 done (see `run` skill for a way to drive
   the built app and check this by hand rather than assuming).
 
+## Capture log and debug menu
+
+The log has to say where a failed capture stopped, since reporters can't
+send recordings (those hold their login token).
+
+- While the session is decrypted but inventory is still missing, log every 20 s:
+  which inventories are missing, datagrams in and out, messages, undecodable
+  messages, KCP gaps, segments waiting on a lost packet, and how many other game
+  messages arrived. Log the same summary when a capture stops.
+- With pktmon, name the network component being read, and when the capture
+  stops, give each component's game-packet counts. If the component in use saw
+  fewer packets than another one, it is dropping packets.
+- Debug menu (bug icon on the Capture Log heading): **Verbose log** logs every
+  game message's command number and size, never its contents. **Copy log** and
+  **Save log** export the log for a bug report, headed by the app version, data
+  version, region and backend.
+- Every log line is scrubbed when it's logged: the Windows home folder becomes
+  `%USERPROFILE%`, the account name becomes `<user>`, and IPv4 addresses become
+  `x.x.x.x`. Keys, tokens, uids and packet contents never go in the log.
+
 ## Visual design reference
 
 User-supplied reference image: ["A new Hollow on Fourteenth Street"](https://static.wikia.nocookie.net/zenless-zone-zero/images/c/c5/Inter-Knot_Post_A_new_Hollow_on_Fourteenth_Street.png) —

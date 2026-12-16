@@ -59,6 +59,9 @@ pub struct Stats {
     pub messages: u64,
     pub undecodable: u64,
     pub kcp_gaps: u32,
+    /// Segments held back behind a missing one, both directions, right now.
+    #[serde(default)]
+    pub kcp_pending: u32,
 }
 
 pub struct Pipeline {
@@ -111,6 +114,7 @@ impl Pipeline {
     pub fn stats(&self) -> Stats {
         Stats {
             kcp_gaps: self.incoming.gaps + self.outgoing.gaps,
+            kcp_pending: (self.incoming.pending() + self.outgoing.pending()) as u32,
             ..self.stats
         }
     }

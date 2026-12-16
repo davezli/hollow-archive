@@ -1,10 +1,11 @@
 //! The egui shell: a frameless window, hero art with the capture status on the
 //! left, a compact panel of headings and icon buttons on the right.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::{Align, Align2, Color32, FontFamily, FontId, Layout, Mesh, Pos2, Rect, RichText, Shape, UiBuilder, Vec2};
 use egui_material_icons::icons as ic;
@@ -13,8 +14,9 @@ use hollow_proto::gamedata::material_name;
 use hollow_proto::Event;
 use serde::{Deserialize, Serialize};
 
-use crate::capture::{Accumulator, Backend, CaptureConfig, CaptureEvent, CaptureSession, Source};
+use crate::capture::{Accumulator, Backend, CaptureConfig, CaptureEvent, CaptureSession, Diagnostics, Source};
 use crate::datafiles::{self, DataSet, UpdateStatus};
+use crate::redact::Redactor;
 use crate::theme;
 use crate::update::{self, AppUpdate};
 
@@ -23,6 +25,9 @@ use crate::update::{self, AppUpdate};
 const TRIAGE_URL: &str = "https://kayco.app/zzz/disc-triage?from=hollow-archive";
 /// The Build Rater on kayco.app: grades each agent's equipped discs. Same handoff.
 const RATER_URL: &str = "https://kayco.app/zzz/build-rater?from=hollow-archive";
+/// While the session is decrypted but inventory is still missing, log the
+/// counters this often so a stalled capture shows where it stalled.
+const WAITING_LOG_EVERY: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
@@ -102,6 +107,8 @@ pub struct Settings {
     pub close_after_save: bool,
     pub export: ExportSettings,
     pub show_log: bool,
+    /// Debug menu: log every game message (command number and size only).
+    pub verbose_log: bool,
 }
 
 impl Default for Settings {
@@ -115,6 +122,7 @@ impl Default for Settings {
             close_after_save: false,
             export: ExportSettings::default(),
             show_log: false,
+            verbose_log: false,
         }
     }
 }
@@ -127,6 +135,12 @@ pub struct App {
     session: Option<CaptureSession>,
     acc: Accumulator,
     datagrams: u64,
+    diag: Diagnostics,
+    /// Messages seen after the session key, by command number: (count, bytes).
+    commands: BTreeMap<u16, (u32, usize)>,
+    last_waiting_log: Option<Instant>,
+    redactor: Redactor,
+    show_debug: bool,
     log: Vec<String>,
     toast: Option<(String, f64)>,
     fixture: Option<PathBuf>,
@@ -182,6 +196,11 @@ impl App {
             session: None,
             acc: Accumulator::default(),
             datagrams: 0,
+            diag: Diagnostics::default(),
+            commands: BTreeMap::new(),
+            last_waiting_log: None,
+            redactor: Redactor::from_env(),
+            show_debug: false,
             log: Vec::new(),
             toast: None,
             fixture,
@@ -211,7 +230,7 @@ impl App {
     }
 
     fn log(&mut self, line: impl Into<String>) {
-        let line = line.into();
+        let line = self.redactor.apply(&line.into());
         tracing::info!("{line}");
         self.log.push(line);
         if self.log.len() > 500 {
@@ -230,6 +249,9 @@ impl App {
     fn start(&mut self) {
         self.acc = Accumulator::default();
         self.datagrams = 0;
+        self.diag = Diagnostics::default();
+        self.commands.clear();
+        self.last_waiting_log = None;
         let source = match &self.fixture {
             Some(p) => Source::Fixture(p.clone()),
             None => Source::Live(self.settings.backend),
@@ -323,9 +345,38 @@ impl App {
                 self.phase = if self.acc.complete() { Phase::Done } else { Phase::Idle };
             }
         }
+        if self.phase == Phase::Capturing && self.last_waiting_log.is_some_and(|t| t.elapsed() >= WAITING_LOG_EVERY) {
+            self.last_waiting_log = Some(Instant::now());
+            let line = format!("still waiting for {}: {}", self.missing().join(", "), self.counters());
+            self.log(line);
+        }
         if self.session.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
+    }
+
+    /// Inventories not captured yet.
+    fn missing(&self) -> Vec<&'static str> {
+        let d = &self.acc.data;
+        [
+            ("agents", d.agents.is_empty()),
+            ("w-engines", d.wengines.is_empty()),
+            ("discs", d.discs.is_empty()),
+            ("materials", d.materials.is_empty()),
+        ]
+        .into_iter()
+        .filter_map(|(name, empty)| empty.then_some(name))
+        .collect()
+    }
+
+    fn counters(&self) -> String {
+        let messages: u32 = self.commands.values().map(|(n, _)| n).sum();
+        format!(
+            "{}; {} other game messages after the session key ({} kinds)",
+            self.diag.summary(),
+            messages,
+            self.commands.len()
+        )
     }
 
     fn handle(&mut self, ev: CaptureEvent) {
@@ -340,15 +391,27 @@ impl App {
                 }
                 self.log("game traffic detected");
             }
-            CaptureEvent::Progress { datagrams } => self.datagrams = datagrams,
+            CaptureEvent::Progress(d) => {
+                self.datagrams = d.datagrams;
+                self.diag = d;
+            }
+            CaptureEvent::Note(n) => self.log(n),
             CaptureEvent::Pipeline(ev) => match ev {
                 Event::ServerKeyFound => self.log("server key extracted from login token"),
                 Event::SessionEstablished { clock_delta } => {
                     self.phase = Phase::Capturing;
+                    self.last_waiting_log = Some(Instant::now());
                     self.log(format!("session key derived (clock delta {clock_delta:+}s)"));
                 }
                 Event::Warning(w) => self.log(format!("warning: {w}")),
-                Event::UnhandledCommand { .. } => {}
+                Event::UnhandledCommand { cmd_id, len } => {
+                    let entry = self.commands.entry(cmd_id).or_default();
+                    entry.0 += 1;
+                    entry.1 += len;
+                    if self.settings.verbose_log {
+                        self.log(format!("cmd {cmd_id} ({len} bytes)"));
+                    }
+                }
                 ref data => {
                     if self.acc.absorb(data) {
                         let d = &self.acc.data;
@@ -377,6 +440,23 @@ impl App {
             }
             CaptureEvent::Stopped => {
                 self.log("capture stopped");
+                let missing = self.missing();
+                let got = if missing.is_empty() {
+                    "got everything".to_string()
+                } else {
+                    format!("missing {}", missing.join(", "))
+                };
+                let line = format!("summary: {got}; {}", self.counters());
+                self.log(line);
+                if self.settings.verbose_log && !self.commands.is_empty() {
+                    let kinds: Vec<String> = self
+                        .commands
+                        .iter()
+                        .map(|(id, (n, bytes))| format!("{id}x{n}={bytes}B"))
+                        .collect();
+                    let line = format!("commands seen: {}", kinds.join(" "));
+                    self.log(line);
+                }
                 if self.phase.busy() {
                     self.phase = match self.phase {
                         Phase::Handshake => Phase::Error(
@@ -864,8 +944,77 @@ impl App {
         }
     }
 
+    /// The log as text for a bug report, headed by the app and data versions.
+    /// Lines were scrubbed when logged; the header holds nothing personal.
+    fn log_report(&self) -> String {
+        let mut out = format!(
+            "Hollow Archive v{}, data files {} ({}), region {}, {:?}{}\n",
+            env!("CARGO_PKG_VERSION"),
+            self.data.version,
+            if self.data.from_cache { "downloaded" } else { "built-in" },
+            self.settings.region,
+            self.settings.backend,
+            if self.settings.verbose_log { ", verbose" } else { "" },
+        );
+        for line in &self.log {
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
+    }
+
+    fn debug_menu(&mut self, ui: &mut egui::Ui) {
+        let mut copy = false;
+        let mut save = false;
+        egui::Frame::new()
+            .fill(theme::PANEL_RAISED)
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .corner_radius(3)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Debug").small().color(theme::MUTED));
+                ui.checkbox(&mut self.settings.verbose_log, "Verbose log (every game message)")
+                    .on_hover_text("Logs each message's command number and size. Never its contents.");
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(format!("{} Copy log", ic::ICON_CONTENT_COPY))
+                        .on_hover_text(
+                            "For a bug report. Your Windows user name, home folder and IP addresses are removed.",
+                        )
+                        .clicked()
+                    {
+                        copy = true;
+                    }
+                    if ui.button(format!("{} Save log", ic::ICON_SAVE)).clicked() {
+                        save = true;
+                    }
+                });
+            });
+        if copy {
+            ui.ctx().copy_text(self.log_report());
+            self.toast(ui.ctx(), "Log copied. Paste it into your GitHub issue.");
+        }
+        if save {
+            let name = format!(
+                "hollow-archive-log_{}.txt",
+                chrono::Local::now().format("%Y-%m-%d_%H-%M")
+            );
+            if let Some(path) = rfd::FileDialog::new()
+                .set_file_name(name)
+                .add_filter("Text", &["txt"])
+                .save_file()
+            {
+                match std::fs::write(&path, self.log_report()) {
+                    Ok(()) => self.toast(ui.ctx(), "Log saved."),
+                    Err(e) => self.toast(ui.ctx(), format!("Save failed: {e}")),
+                }
+            }
+        }
+    }
+
     fn log_section(&mut self, ui: &mut egui::Ui) {
         let mut toggle = false;
+        let mut toggle_debug = false;
         let open = self.settings.show_log;
         Self::heading(ui, "Capture Log", |ui| {
             let icon = if open {
@@ -876,9 +1025,19 @@ impl App {
             if theme::icon_button(ui, icon, "Show / hide log").clicked() {
                 toggle = true;
             }
+            if theme::icon_button(ui, ic::ICON_BUG_REPORT, "Debug: verbose log, copy or save the log").clicked() {
+                toggle_debug = true;
+            }
         });
         if toggle {
             self.settings.show_log = !self.settings.show_log;
+        }
+        if toggle_debug {
+            self.show_debug = !self.show_debug;
+        }
+        if self.show_debug {
+            self.debug_menu(ui);
+            ui.add_space(4.0);
         }
         if self.settings.show_log {
             let max_h = (ui.available_height() - 40.0).max(60.0);

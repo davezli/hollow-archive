@@ -111,6 +111,12 @@ impl Stream {
         self.drain()
     }
 
+    /// Segments received past a missing one, waiting for it to arrive. A
+    /// count that keeps growing means the capture lost a packet mid-message.
+    pub fn pending(&self) -> usize {
+        self.rcv_buf.len()
+    }
+
     fn promote(&mut self) {
         while let Some(seg) = self.rcv_buf.remove(&self.rcv_nxt) {
             self.rcv_queue.push_back(seg);
@@ -235,6 +241,18 @@ mod tests {
         bad.truncate(bad.len() - 3);
         d.extend(bad);
         assert_eq!(s.feed(&d), vec![b"ok".to_vec()]);
+    }
+
+    #[test]
+    fn pending_counts_segments_behind_a_gap() {
+        let mut s = Stream::default();
+        assert_eq!(s.feed(&seg(0, 0, b"a")).len(), 1);
+        assert_eq!(s.pending(), 0);
+        assert!(s.feed(&seg(2, 0, b"c")).is_empty());
+        assert!(s.feed(&seg(3, 0, b"d")).is_empty());
+        assert_eq!(s.pending(), 2);
+        assert_eq!(s.feed(&seg(1, 0, b"b")).len(), 3);
+        assert_eq!(s.pending(), 0);
     }
 
     #[test]

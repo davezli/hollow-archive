@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, Context, Result};
 use hollow_proto::fixture::{self, Packet};
 use hollow_proto::model::PlayerData;
+use hollow_proto::pipeline::Stats;
 use hollow_proto::{Direction, Event, Pipeline};
 
 use crate::datafiles::DataSet;
@@ -24,14 +25,36 @@ pub enum CaptureEvent {
     GameTrafficSeen,
     Pipeline(Event),
     /// Periodic counter update.
-    Progress {
-        datagrams: u64,
-    },
+    Progress(Diagnostics),
+    /// A diagnostic line about the packet source, for the log.
+    Note(String),
     /// Recording written (when `--record` / "Save capture" was requested).
     Recorded(PathBuf),
     Error(String),
     /// Thread finished (after stop, fixture end, or error).
     Stopped,
+}
+
+/// Counters for the capture log. Holds no packet contents, keys or addresses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Diagnostics {
+    pub datagrams: u64,
+    /// Datagrams from the game server.
+    pub incoming: u64,
+    /// Datagrams to the game server.
+    pub outgoing: u64,
+    pub pipeline: Stats,
+}
+
+impl Diagnostics {
+    /// One line: where packets went missing or failed to decode.
+    pub fn summary(&self) -> String {
+        let p = &self.pipeline;
+        format!(
+            "{} datagrams ({} in, {} out), {} messages, {} undecodable, {} kcp gaps, {} segments waiting on a lost packet",
+            self.datagrams, self.incoming, self.outgoing, p.messages, p.undecodable, p.kcp_gaps, p.kcp_pending
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
@@ -105,11 +128,15 @@ fn run(config: CaptureConfig, tx: &Sender<CaptureEvent>, stop: &AtomicBool) -> R
     let seed = config.data.datamine.region_seed(&config.region)?;
     let mut pipeline = Pipeline::new(seed, config.data.datamine.clone(), config.data.schema()?);
     let mut recorded: Vec<Packet> = Vec::new();
-    let mut datagrams = 0u64;
+    let mut diag = Diagnostics::default();
     let mut seen_game = false;
 
     let mut on_packet = |payload: &[u8], dir: Direction, ts: Duration| -> bool {
-        datagrams += 1;
+        diag.datagrams += 1;
+        match dir {
+            Direction::Incoming => diag.incoming += 1,
+            Direction::Outgoing => diag.outgoing += 1,
+        }
         if !seen_game {
             seen_game = true;
             let _ = tx.send(CaptureEvent::GameTrafficSeen);
@@ -126,8 +153,9 @@ fn run(config: CaptureConfig, tx: &Sender<CaptureEvent>, stop: &AtomicBool) -> R
                 return false;
             }
         }
-        if datagrams.is_multiple_of(50) {
-            let _ = tx.send(CaptureEvent::Progress { datagrams });
+        if diag.datagrams.is_multiple_of(50) {
+            diag.pipeline = pipeline.stats();
+            let _ = tx.send(CaptureEvent::Progress(diag));
         }
         true
     };
@@ -156,7 +184,8 @@ fn run(config: CaptureConfig, tx: &Sender<CaptureEvent>, stop: &AtomicBool) -> R
         }
     }
 
-    let _ = tx.send(CaptureEvent::Progress { datagrams });
+    diag.pipeline = pipeline.stats();
+    let _ = tx.send(CaptureEvent::Progress(diag));
     if let Some(path) = &config.record_to {
         fixture::write_pcapng(path, &recorded).with_context(|| format!("writing {}", path.display()))?;
         let _ = tx.send(CaptureEvent::Recorded(path.clone()));
@@ -189,6 +218,9 @@ fn live_pktmon(
 
     // pktmon reports the same packet once per NDIS component it crosses; keep one.
     let mut component: Option<u16> = None;
+    // Per component: (incoming, outgoing, unparsed). If the kept component saw
+    // fewer game packets than another one, it's dropping some.
+    let mut seen: std::collections::BTreeMap<u16, (u64, u64, u64)> = Default::default();
     let result = (|| -> Result<()> {
         while !stop.load(Ordering::Relaxed) {
             let pkt = match capture.next_packet_timeout(Duration::from_millis(200)) {
@@ -196,9 +228,15 @@ fn live_pktmon(
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => anyhow::bail!("pktmon capture closed"),
             };
-            if *component.get_or_insert(pkt.component_id) != pkt.component_id {
-                continue;
+            if component.is_none() {
+                component = Some(pkt.component_id);
+                let _ = tx.send(CaptureEvent::Note(format!(
+                    "pktmon: reading from network component {}",
+                    pkt.component_id
+                )));
             }
+            let kept = component == Some(pkt.component_id);
+            let counts = seen.entry(pkt.component_id).or_default();
             let udp = match &pkt.payload {
                 PacketPayload::Ethernet(b) => frame::ethernet(b),
                 PacketPayload::IP(b) => frame::ip(b),
@@ -206,10 +244,21 @@ fn live_pktmon(
                 PacketPayload::Unknown(b) => frame::ethernet(b).or_else(|| frame::ip(b)),
                 _ => None,
             };
-            let Some(udp) = udp else { continue };
-            let Some(dir) = Direction::from_ports(udp.src_port, udp.dst_port) else {
+            let Some(udp) = udp else {
+                counts.2 += 1;
                 continue;
             };
+            let Some(dir) = Direction::from_ports(udp.src_port, udp.dst_port) else {
+                counts.2 += 1;
+                continue;
+            };
+            match dir {
+                Direction::Incoming => counts.0 += 1,
+                Direction::Outgoing => counts.1 += 1,
+            }
+            if !kept {
+                continue;
+            }
             let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
             if !on_packet(udp.payload, dir, ts) {
                 break;
@@ -217,6 +266,20 @@ fn live_pktmon(
         }
         Ok(())
     })();
+
+    let per_component: Vec<String> = seen
+        .iter()
+        .map(|(id, (i, o, u))| {
+            let mark = if component == Some(*id) { " (used)" } else { "" };
+            format!("#{id}{mark} {i} in / {o} out / {u} unparsed")
+        })
+        .collect();
+    if !per_component.is_empty() {
+        let _ = tx.send(CaptureEvent::Note(format!(
+            "pktmon components: {}",
+            per_component.join("; ")
+        )));
+    }
 
     let _ = capture.stop();
     let _ = capture.unload();
