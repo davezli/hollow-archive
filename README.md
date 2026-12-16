@@ -61,6 +61,14 @@ The hero art (`crates/hollow-archive/assets/hero.png`) is the in-game Inter-Knot
 post "A new Hollow on Fourteenth Street" (© HoYoverse), used as a fan-project
 backdrop; if you remove the file the app draws a plain backdrop instead.
 
+## Reporting a capture problem
+
+Open the **Capture Log**, press the bug icon, turn on **Verbose log**, and
+capture again. Then press **Copy log** and paste the result into a GitHub issue.
+The copied log leaves out your Windows user name, home folder and IP addresses,
+and never contains your login or game data. Don't attach files from the
+`captures` folder: those recordings include your login token.
+
 ## Release
 
 Tag `vX.Y.Z` (matching the workspace version in `Cargo.toml`) and push it; the
