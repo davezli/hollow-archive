@@ -38,6 +38,8 @@ pub enum CaptureEvent {
 /// Counters for the capture log. Holds no packet contents, keys or addresses.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Diagnostics {
+    /// Game datagrams fed to the pipeline. With pktmon this counts every
+    /// component's copy, so the same datagram can be counted more than once.
     pub datagrams: u64,
     /// Datagrams from the game server.
     pub incoming: u64,
@@ -51,8 +53,15 @@ impl Diagnostics {
     pub fn summary(&self) -> String {
         let p = &self.pipeline;
         format!(
-            "{} datagrams ({} in, {} out), {} messages, {} undecodable, {} kcp gaps, {} segments waiting on a lost packet",
-            self.datagrams, self.incoming, self.outgoing, p.messages, p.undecodable, p.kcp_gaps, p.kcp_pending
+            "{} datagrams ({} in, {} out), {} messages, {} undecodable, {} kcp gaps, {} segments waiting on a lost packet, {} late messages",
+            self.datagrams,
+            self.incoming,
+            self.outgoing,
+            p.messages,
+            p.undecodable,
+            p.kcp_gaps,
+            p.kcp_pending,
+            p.kcp_late
         )
     }
 }
@@ -216,11 +225,17 @@ fn live_pktmon(
     capture.start().map_err(|e| anyhow!("starting pktmon capture: {e}"))?;
     let _ = tx.send(CaptureEvent::Listening);
 
-    // pktmon reports the same packet once per NDIS component it crosses; keep one.
-    let mut component: Option<u16> = None;
-    // Per component: (incoming, outgoing, unparsed). If the kept component saw
-    // fewer game packets than another one, it's dropping some.
-    let mut seen: std::collections::BTreeMap<u16, (u64, u64, u64)> = Default::default();
+    // pktmon reports the same packet once per NDIS component it crosses, and
+    // the components don't always agree. On Windows 11 24H2+ a NIC can coalesce
+    // incoming UDP datagrams (URO), so the lower components see a few large
+    // units that pktmon clips at 9000 bytes, losing the rest of each unit, while
+    // the components above see every datagram. Reading only one component can
+    // leave holes that stall the KCP stream (issue #3). So feed every copy: the
+    // KCP reassembler drops segments it already has, and one component's copy
+    // fills another's holes.
+    let mut announced = false;
+    // Per component: game packets in, out, unparsed, clipped.
+    let mut seen: std::collections::BTreeMap<u16, [u64; 4]> = Default::default();
     let result = (|| -> Result<()> {
         while !stop.load(Ordering::Relaxed) {
             let pkt = match capture.next_packet_timeout(Duration::from_millis(200)) {
@@ -228,14 +243,12 @@ fn live_pktmon(
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => anyhow::bail!("pktmon capture closed"),
             };
-            if component.is_none() {
-                component = Some(pkt.component_id);
-                let _ = tx.send(CaptureEvent::Note(format!(
-                    "pktmon: reading from network component {}",
-                    pkt.component_id
-                )));
+            if !announced {
+                announced = true;
+                let _ = tx.send(CaptureEvent::Note(
+                    "pktmon: reading every network component, merging their copies".into(),
+                ));
             }
-            let kept = component == Some(pkt.component_id);
             let counts = seen.entry(pkt.component_id).or_default();
             let udp = match &pkt.payload {
                 PacketPayload::Ethernet(b) => frame::ethernet(b),
@@ -245,19 +258,19 @@ fn live_pktmon(
                 _ => None,
             };
             let Some(udp) = udp else {
-                counts.2 += 1;
+                counts[2] += 1;
                 continue;
             };
             let Some(dir) = Direction::from_ports(udp.src_port, udp.dst_port) else {
-                counts.2 += 1;
+                counts[2] += 1;
                 continue;
             };
             match dir {
-                Direction::Incoming => counts.0 += 1,
-                Direction::Outgoing => counts.1 += 1,
+                Direction::Incoming => counts[0] += 1,
+                Direction::Outgoing => counts[1] += 1,
             }
-            if !kept {
-                continue;
+            if udp.clipped {
+                counts[3] += 1;
             }
             let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
             if !on_packet(udp.payload, dir, ts) {
@@ -269,10 +282,7 @@ fn live_pktmon(
 
     let per_component: Vec<String> = seen
         .iter()
-        .map(|(id, (i, o, u))| {
-            let mark = if component == Some(*id) { " (used)" } else { "" };
-            format!("#{id}{mark} {i} in / {o} out / {u} unparsed")
-        })
+        .map(|(id, [i, o, u, c])| format!("#{id} {i} in / {o} out / {u} unparsed / {c} clipped"))
         .collect();
     if !per_component.is_empty() {
         let _ = tx.send(CaptureEvent::Note(format!(

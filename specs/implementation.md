@@ -529,8 +529,12 @@ the game is exactly the anti-cheat exposure D9 rules out for an end-user tool.
    enough to maintain by hand if needed — `nap.json` (XOR table) is the hard one.
 2. **pktmon frame format.** Resolved for Windows 11 (2026-09-18): the `pktmon`
    crate tags payloads (`Ethernet`/`IP`/`UDP`) and `capture.rs` strips each
-   accordingly; the same packet arrives once per NDIS component, so the first
-   component id seen is locked in. Windows 10 22H2 still untested.
+   accordingly. The same packet arrives once per NDIS component, and the
+   components can disagree: with UDP receive coalescing (URO, Windows 11 24H2+)
+   the lower components see coalesced units that pktmon clips at 9000 bytes.
+   Locking onto the first component seen lost packets and stalled the stream
+   (issue #3, 2026-12), so every component's copy is fed to the pipeline and
+   KCP drops duplicates. Windows 10 22H2 still untested.
 3. **Timestamp-seeded brute force** depends on the *capture* timestamp being
    within ±5 s of the client's clock. pktmon timestamps are host-clock, same
    machine as the client → fine. Fixture replay must use the *recorded* timestamp,

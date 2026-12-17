@@ -62,6 +62,9 @@ pub struct Stats {
     /// Segments held back behind a missing one, both directions, right now.
     #[serde(default)]
     pub kcp_pending: u32,
+    /// Messages that arrived after a later one had started the stream, both directions.
+    #[serde(default)]
+    pub kcp_late: u32,
 }
 
 pub struct Pipeline {
@@ -115,6 +118,7 @@ impl Pipeline {
         Stats {
             kcp_gaps: self.incoming.gaps + self.outgoing.gaps,
             kcp_pending: (self.incoming.pending() + self.outgoing.pending()) as u32,
+            kcp_late: self.incoming.late + self.outgoing.late,
             ..self.stats
         }
     }
@@ -413,6 +417,29 @@ mod tests {
         assert!(matches!(ev.as_slice(), [Event::Warning(_)]));
         assert_eq!(p.state(), SessionState::Established);
         assert_eq!(p.stats().messages, 5);
+    }
+
+    #[test]
+    fn token_reply_overtaken_by_a_later_message_still_counts() {
+        let dm = Datamine::vendored();
+        let mut p = Pipeline::new(SEED, Datamine::vendored(), Schema::from_entries(vec![]));
+        let t = 1_726_600_000i64;
+        let ct = crate::crypto::rsa::public_key()
+            .encrypt(&mut Rng(7), ::rsa::Pkcs1v15Encrypt, &SERVER_KEY.to_le_bytes())
+            .unwrap();
+        let tok = encode(&[bytes(5, BASE64_STANDARD.encode(ct).into_bytes())]);
+        let tok_enc = xorpad::xored(&xorpad::initial(SEED), &tok);
+        // sn 1 reaches the capture first, so the incoming stream starts there.
+        let ev = p.feed(&datagram(1, 100, &[0x11; 32]), Direction::Incoming, t);
+        assert!(!ev.contains(&Event::ServerKeyFound));
+        let ev = p.feed(
+            &datagram(0, dm.cmd_player_get_token_sc_rsp, &tok_enc),
+            Direction::Incoming,
+            t,
+        );
+        assert_eq!(ev, vec![Event::ServerKeyFound]);
+        assert_eq!(p.state(), SessionState::HaveServerKey);
+        assert_eq!(p.stats().kcp_late, 1);
     }
 
     #[test]

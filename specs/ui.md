@@ -36,9 +36,13 @@ send recordings (those hold their login token).
   which inventories are missing, datagrams in and out, messages, undecodable
   messages, KCP gaps, segments waiting on a lost packet, and how many other game
   messages arrived. Log the same summary when a capture stops.
-- With pktmon, name the network component being read, and when the capture
-  stops, give each component's game-packet counts. If the component in use saw
-  fewer packets than another one, it is dropping packets.
+- With pktmon, every network component is read and their copies are merged
+  (KCP drops segments it already has). When the capture stops, give each
+  component's game-packet counts, including packets pktmon clipped. Clipped
+  packets mean the NIC coalesces UDP (URO, Windows 11 24H2+); the merge fills
+  those holes from the components above it.
+- The summary also counts late messages: whole messages that arrived after a
+  later one had already started the stream.
 - Debug menu (bug icon on the Capture Log heading): **Verbose log** logs every
   game message's command number and size, never its contents. **Copy log** and
   **Save log** export the log for a bug report, headed by the app version, data
