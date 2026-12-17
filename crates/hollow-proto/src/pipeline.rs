@@ -65,11 +65,15 @@ pub struct Stats {
     /// Messages that arrived after a later one had started the stream, both directions.
     #[serde(default)]
     pub kcp_late: u32,
+    /// Game connections (KCP conversations) seen; more than one means the
+    /// game reconnected or opened a second link during the capture.
+    #[serde(default)]
+    pub kcp_conversations: u32,
 }
 
 pub struct Pipeline {
-    incoming: kcp::Stream,
-    outgoing: kcp::Stream,
+    incoming: kcp::Streams,
+    outgoing: kcp::Streams,
     session: Session,
     dm: Datamine,
     schema: Schema,
@@ -89,8 +93,8 @@ const MAX_BRUTE_FORCE_WARNINGS: u32 = 3;
 impl Pipeline {
     pub fn new(initial_seed: u64, dm: Datamine, schema: Schema) -> Self {
         Self {
-            incoming: kcp::Stream::default(),
-            outgoing: kcp::Stream::default(),
+            incoming: kcp::Streams::default(),
+            outgoing: kcp::Streams::default(),
             session: Session::new(initial_seed),
             flags: FlagFields::from_schema(&dm, &schema),
             materials: MaterialFields::from_schema(&schema),
@@ -116,9 +120,10 @@ impl Pipeline {
 
     pub fn stats(&self) -> Stats {
         Stats {
-            kcp_gaps: self.incoming.gaps + self.outgoing.gaps,
+            kcp_gaps: self.incoming.gaps() + self.outgoing.gaps(),
             kcp_pending: (self.incoming.pending() + self.outgoing.pending()) as u32,
-            kcp_late: self.incoming.late + self.outgoing.late,
+            kcp_late: self.incoming.late() + self.outgoing.late(),
+            kcp_conversations: self.incoming.conversations().max(self.outgoing.conversations()) as u32,
             ..self.stats
         }
     }
@@ -145,8 +150,15 @@ impl Pipeline {
             Direction::Incoming => &mut self.incoming,
             Direction::Outgoing => &mut self.outgoing,
         };
+        let before = stream.conversations();
         let messages = stream.feed(payload);
         let mut events = Vec::new();
+        let after = stream.conversations();
+        if after > before && after > 1 && dir == Direction::Incoming {
+            events.push(Event::Warning(format!(
+                "game opened another connection ({after} so far); tracking each one separately"
+            )));
+        }
         for m in messages {
             self.stats.messages += 1;
             self.handle_message(&m, unix_secs, &mut events);
@@ -230,8 +242,8 @@ impl Pipeline {
 /// Debug variant of [`Pipeline`] that hands back decrypted, un-XORed top-level
 /// fields for every message instead of decoding them. Used by examples/tools.
 pub struct RawPipeline {
-    incoming: kcp::Stream,
-    outgoing: kcp::Stream,
+    incoming: kcp::Streams,
+    outgoing: kcp::Streams,
     session: Session,
     dm: Datamine,
     schema: Schema,
@@ -241,8 +253,8 @@ pub struct RawPipeline {
 impl RawPipeline {
     pub fn new(initial_seed: u64, dm: Datamine, schema: Schema) -> Self {
         Self {
-            incoming: kcp::Stream::default(),
-            outgoing: kcp::Stream::default(),
+            incoming: kcp::Streams::default(),
+            outgoing: kcp::Streams::default(),
             session: Session::new(initial_seed),
             dm,
             schema,

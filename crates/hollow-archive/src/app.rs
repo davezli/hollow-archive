@@ -15,6 +15,7 @@ use hollow_proto::Event;
 use serde::{Deserialize, Serialize};
 
 use crate::capture::{Accumulator, Backend, CaptureConfig, CaptureEvent, CaptureSession, Diagnostics, Source};
+use crate::coalescing;
 use crate::datafiles::{self, DataSet, UpdateStatus};
 use crate::redact::Redactor;
 use crate::theme;
@@ -28,6 +29,15 @@ const RATER_URL: &str = "https://kayco.app/zzz/build-rater?from=hollow-archive";
 /// While the session is decrypted but inventory is still missing, log the
 /// counters this often so a stalled capture shows where it stalled.
 const WAITING_LOG_EVERY: Duration = Duration::from_secs(20);
+/// Segments stuck behind a lost packet before we call the capture stalled and
+/// offer to retry with packet coalescing off.
+const STALL_PENDING: u32 = 32;
+
+/// Result of a background change to packet coalescing.
+enum CoalescingDone {
+    Disabled(Result<coalescing::Saved, String>),
+    Restored(Result<(), String>),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
@@ -109,6 +119,9 @@ pub struct Settings {
     pub show_log: bool,
     /// Debug menu: log every game message (command number and size only).
     pub verbose_log: bool,
+    /// Packet coalescing we turned off and haven't put back yet. Kept in
+    /// settings so a crash mid-capture is undone on the next launch.
+    pub coalescing_restore: Option<coalescing::Saved>,
 }
 
 impl Default for Settings {
@@ -123,6 +136,7 @@ impl Default for Settings {
             export: ExportSettings::default(),
             show_log: false,
             verbose_log: false,
+            coalescing_restore: None,
         }
     }
 }
@@ -141,6 +155,10 @@ pub struct App {
     last_waiting_log: Option<Instant>,
     redactor: Redactor,
     show_debug: bool,
+    coalescing_rx: Option<Receiver<CoalescingDone>>,
+    /// The running capture was started with packet coalescing off.
+    coalescing_capture: bool,
+    stall_logged: bool,
     log: Vec<String>,
     toast: Option<(String, f64)>,
     fixture: Option<PathBuf>,
@@ -201,6 +219,9 @@ impl App {
             last_waiting_log: None,
             redactor: Redactor::from_env(),
             show_debug: false,
+            coalescing_rx: None,
+            coalescing_capture: false,
+            stall_logged: false,
             log: Vec::new(),
             toast: None,
             fixture,
@@ -223,6 +244,10 @@ impl App {
             app.data.version,
             if app.data.from_cache { "downloaded" } else { "built-in" }
         ));
+        if let Some(saved) = app.settings.coalescing_restore.clone() {
+            app.log("turning packet coalescing back on (left off by the last run)");
+            app.restore_coalescing(saved);
+        }
         if autostart || app.settings.listen_on_launch {
             app.start();
         }
@@ -252,6 +277,7 @@ impl App {
         self.diag = Diagnostics::default();
         self.commands.clear();
         self.last_waiting_log = None;
+        self.stall_logged = false;
         let source = match &self.fixture {
             Some(p) => Source::Fixture(p.clone()),
             None => Source::Live(self.settings.backend),
@@ -282,6 +308,110 @@ impl App {
     fn stop(&mut self) {
         if let Some(s) = &self.session {
             s.request_stop();
+        }
+    }
+
+    /// Closing mid-capture: put packet coalescing back before we go. If a
+    /// restore is already running, wait for it instead.
+    fn restore_before_close(&mut self) {
+        self.session = None;
+        self.coalescing_capture = false;
+        if let Some(rx) = self.coalescing_rx.take() {
+            match rx.recv_timeout(Duration::from_secs(20)) {
+                Ok(CoalescingDone::Restored(Ok(()))) => self.settings.coalescing_restore = None,
+                Ok(CoalescingDone::Disabled(Ok(saved))) if saved != coalescing::Saved::default() => {
+                    self.settings.coalescing_restore = Some(saved);
+                }
+                _ => {}
+            }
+        }
+        if let Some(saved) = self.settings.coalescing_restore.clone() {
+            if coalescing::restore(&saved).is_ok() {
+                self.settings.coalescing_restore = None;
+            }
+        }
+    }
+
+    /// Segments are piling up behind a lost packet and inventory is missing.
+    fn stalled(&self) -> bool {
+        self.diag.pipeline.kcp_pending >= STALL_PENDING && !self.acc.complete()
+    }
+
+    fn coalescing_busy(&self) -> bool {
+        self.coalescing_rx.is_some()
+    }
+
+    /// Stop any capture, turn packet coalescing off, then capture again.
+    /// Coalescing goes back on when that capture ends.
+    fn retry_without_coalescing(&mut self) {
+        if self.coalescing_busy() || self.coalescing_capture {
+            return;
+        }
+        // Dropping the session stops and joins the capture thread.
+        self.session = None;
+        self.phase = Phase::Starting;
+        self.log("turning packet coalescing off for one capture…");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(CoalescingDone::Disabled(
+                coalescing::disable().map_err(|e| format!("{e:#}")),
+            ));
+        });
+        self.coalescing_rx = Some(rx);
+    }
+
+    fn restore_coalescing(&mut self, saved: coalescing::Saved) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(CoalescingDone::Restored(
+                coalescing::restore(&saved).map_err(|e| format!("{e:#}")),
+            ));
+        });
+        self.coalescing_rx = Some(rx);
+    }
+
+    fn pump_coalescing(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.coalescing_rx else { return };
+        let Ok(done) = rx.try_recv() else {
+            ctx.request_repaint_after(Duration::from_millis(200));
+            return;
+        };
+        self.coalescing_rx = None;
+        match done {
+            CoalescingDone::Disabled(Ok(saved)) => {
+                if saved == coalescing::Saved::default() {
+                    self.log("packet coalescing was already off; capturing again");
+                } else {
+                    let mut what: Vec<String> = saved.rsc.iter().map(|(n, ..)| format!("RSC on {n}")).collect();
+                    if saved.uro {
+                        what.push("UDP receive offload".into());
+                    }
+                    self.log(format!(
+                        "turned off {} for this capture; it goes back on when the capture ends",
+                        what.join(", ")
+                    ));
+                    self.settings.coalescing_restore = Some(saved);
+                    self.coalescing_capture = true;
+                }
+                self.toast(
+                    ctx,
+                    "Capturing again. Log out of the game to the title screen and back in.",
+                );
+                self.start();
+            }
+            CoalescingDone::Disabled(Err(e)) => {
+                self.log(format!("warning: could not turn packet coalescing off: {e}"));
+                self.phase = Phase::Idle;
+            }
+            CoalescingDone::Restored(Ok(())) => {
+                self.settings.coalescing_restore = None;
+                self.log("packet coalescing turned back on");
+            }
+            CoalescingDone::Restored(Err(e)) => {
+                self.log(format!(
+                    "warning: could not turn packet coalescing back on ({e}); it will be retried next launch"
+                ));
+            }
         }
     }
 
@@ -327,6 +457,14 @@ impl App {
             self.toast(ctx, format!("Data files updated to {}", self.data.version));
         }
 
+        self.pump_coalescing(ctx);
+        if self.coalescing_capture && self.session.is_none() && !self.coalescing_busy() {
+            self.coalescing_capture = false;
+            if let Some(saved) = self.settings.coalescing_restore.clone() {
+                self.restore_coalescing(saved);
+            }
+        }
+
         let Some(session) = &self.session else { return };
         let mut events = Vec::new();
         while let Ok(ev) = session.events.try_recv() {
@@ -344,6 +482,14 @@ impl App {
             if self.phase.busy() {
                 self.phase = if self.acc.complete() { Phase::Done } else { Phase::Idle };
             }
+        }
+        if self.stalled() && !self.stall_logged {
+            self.stall_logged = true;
+            let line = format!(
+                "warning: {} segments are waiting on a lost packet; packet coalescing on this PC may be dropping game packets",
+                self.diag.pipeline.kcp_pending
+            );
+            self.log(line);
         }
         if self.phase == Phase::Capturing && self.last_waiting_log.is_some_and(|t| t.elapsed() >= WAITING_LOG_EVERY) {
             self.last_waiting_log = Some(Instant::now());
@@ -715,6 +861,37 @@ impl App {
             });
         }
 
+        let mut retry = false;
+        if cfg!(windows) && self.fixture.is_none() && self.stalled() && !self.coalescing_capture {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(14.0);
+                ui.label(
+                    RichText::new("Game packets are going missing. Packet coalescing on this PC can cause that.")
+                        .small()
+                        .color(theme::AMBER),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                let btn = egui::Button::new(RichText::new("Retry with packet coalescing off").small().color(theme::INK))
+                    .fill(theme::AMBER)
+                    .stroke(egui::Stroke::NONE);
+                if ui
+                    .add_enabled(!self.coalescing_busy(), btn)
+                    .on_hover_text(
+                        "Turns off RSC and UDP receive offload for one capture and turns them back on afterwards. Your connection drops for a moment.",
+                    )
+                    .clicked()
+                {
+                    retry = true;
+                }
+            });
+        }
+        if retry {
+            self.retry_without_coalescing();
+        }
+
         if toggle_settings {
             self.show_capture_settings = !self.show_capture_settings;
         }
@@ -966,6 +1143,7 @@ impl App {
     fn debug_menu(&mut self, ui: &mut egui::Ui) {
         let mut copy = false;
         let mut save = false;
+        let mut retry = false;
         egui::Frame::new()
             .fill(theme::PANEL_RAISED)
             .inner_margin(egui::Margin::symmetric(10, 8))
@@ -989,7 +1167,22 @@ impl App {
                         save = true;
                     }
                 });
+                if cfg!(windows) && self.fixture.is_none() {
+                    let enabled = !self.coalescing_busy() && !self.coalescing_capture;
+                    if ui
+                        .add_enabled(enabled, egui::Button::new("Capture with packet coalescing off"))
+                        .on_hover_text(
+                            "Turns off RSC and UDP receive offload for one capture and turns them back on afterwards. Your connection drops for a moment.",
+                        )
+                        .clicked()
+                    {
+                        retry = true;
+                    }
+                }
             });
+        if retry {
+            self.retry_without_coalescing();
+        }
         if copy {
             ui.ctx().copy_text(self.log_report());
             self.toast(ui.ctx(), "Log copied. Paste it into your GitHub issue.");
@@ -1215,7 +1408,15 @@ impl eframe::App for App {
         eframe::set_value(storage, SETTINGS_KEY, &self.settings);
     }
 
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.restore_before_close();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Settings are saved before on_exit runs, so undo coalescing here.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.restore_before_close();
+        }
         self.pump(ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::PANEL))

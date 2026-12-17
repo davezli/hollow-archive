@@ -7,6 +7,7 @@ mod admin;
 mod app;
 mod browser;
 mod capture;
+mod coalescing;
 mod datafiles;
 mod redact;
 mod theme;

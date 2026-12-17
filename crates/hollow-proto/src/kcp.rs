@@ -167,6 +167,58 @@ impl Stream {
     }
 }
 
+/// One direction of the game's traffic, split by KCP conversation. A game
+/// client can open a second connection (a reconnect, or a parallel link) with
+/// its own sequence numbers; mixing it into one stream leaves every later
+/// segment waiting on a sequence number that never comes.
+#[derive(Debug, Default)]
+pub struct Streams {
+    /// Keyed by (conv, token) in the order first seen.
+    by_conv: Vec<((u32, u32), Stream)>,
+}
+
+impl Streams {
+    /// Upper bound on conversations tracked; the oldest is dropped past this.
+    pub const MAX_CONVERSATIONS: usize = 8;
+
+    /// Feed one UDP datagram. A datagram carries segments of one conversation,
+    /// so it goes whole to the conversation of its first segment.
+    pub fn feed(&mut self, data: &[u8]) -> Vec<Vec<u8>> {
+        let Some(h) = Header::parse(data) else {
+            return Vec::new();
+        };
+        let key = (h.conv, h.token);
+        let i = match self.by_conv.iter().position(|(k, _)| *k == key) {
+            Some(i) => i,
+            None => {
+                if self.by_conv.len() >= Self::MAX_CONVERSATIONS {
+                    self.by_conv.remove(0);
+                }
+                self.by_conv.push((key, Stream::default()));
+                self.by_conv.len() - 1
+            }
+        };
+        self.by_conv[i].1.feed(data)
+    }
+
+    /// Conversations seen so far.
+    pub fn conversations(&self) -> usize {
+        self.by_conv.len()
+    }
+
+    pub fn gaps(&self) -> u32 {
+        self.by_conv.iter().map(|(_, s)| s.gaps).sum()
+    }
+
+    pub fn late(&self) -> u32 {
+        self.by_conv.iter().map(|(_, s)| s.late).sum()
+    }
+
+    pub fn pending(&self) -> usize {
+        self.by_conv.iter().map(|(_, s)| s.pending()).sum()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,6 +314,57 @@ mod tests {
         bad.truncate(bad.len() - 3);
         d.extend(bad);
         assert_eq!(s.feed(&d), vec![b"ok".to_vec()]);
+    }
+
+    fn seg_conv(conv: u32, sn: u32, frg: u8, data: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        Header {
+            conv,
+            token: 2,
+            cmd: CMD_PUSH,
+            frg,
+            wnd: 32,
+            ts: 0,
+            sn,
+            una: 0,
+            len: data.len() as u32,
+        }
+        .write(&mut v);
+        v.extend_from_slice(data);
+        v
+    }
+
+    #[test]
+    fn second_conversation_does_not_stall_the_first() {
+        let mut s = Streams::default();
+        assert_eq!(s.feed(&seg_conv(7, 500, 0, b"a")), vec![b"a".to_vec()]);
+        // A reconnect: new conv, sequence numbers start again from 0.
+        assert_eq!(s.feed(&seg_conv(9, 0, 0, b"x")), vec![b"x".to_vec()]);
+        assert_eq!(s.feed(&seg_conv(9, 1, 0, b"y")), vec![b"y".to_vec()]);
+        assert_eq!(s.feed(&seg_conv(7, 501, 0, b"b")), vec![b"b".to_vec()]);
+        assert_eq!(s.conversations(), 2);
+        assert_eq!((s.pending(), s.gaps(), s.late()), (0, 0, 0));
+    }
+
+    #[test]
+    fn interleaved_conversations_with_overlapping_numbers() {
+        let mut s = Streams::default();
+        let mut out = Vec::new();
+        for sn in 100..110 {
+            out.extend(s.feed(&seg_conv(1, sn, 0, &[sn as u8])));
+            out.extend(s.feed(&seg_conv(2, sn + 3, 0, &[sn as u8 + 100])));
+        }
+        assert_eq!(out.len(), 20);
+        assert_eq!(s.pending(), 0);
+    }
+
+    #[test]
+    fn oldest_conversation_dropped_past_the_limit() {
+        let mut s = Streams::default();
+        for conv in 0..(Streams::MAX_CONVERSATIONS as u32 + 2) {
+            s.feed(&seg_conv(conv, 0, 0, b"z"));
+        }
+        assert_eq!(s.conversations(), Streams::MAX_CONVERSATIONS);
     }
 
     #[test]

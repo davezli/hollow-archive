@@ -51,6 +51,24 @@ send recordings (those hold their login token).
   `%USERPROFILE%`, the account name becomes `<user>`, and IPv4 addresses become
   `x.x.x.x`. Keys, tokens, uids and packet contents never go in the log.
 
+## Packet coalescing
+
+RSC on a network adapter, and UDP receive offload, can make pktmon drop game
+packets before any component hands them over. The capture then stalls behind a
+packet that never comes (issue #3; Irminsul #163 found the same with RSC).
+
+- Each capture logs the coalescing state: which adapters have RSC on, and
+  whether UDP receive offload is on.
+- When 32 or more segments are waiting on a lost packet and inventory is still
+  missing, the log warns once and the capture panel shows **Retry with packet
+  coalescing off**. The debug menu offers **Capture with packet coalescing off**
+  at any time.
+- That button stops the capture, turns off RSC on every adapter that had it on
+  and UDP receive offload if it was on, then captures again. When that capture
+  ends, it turns back on exactly what it turned off.
+- What was turned off is kept in settings until it's restored. It's restored
+  when the window closes, and on the next launch if the app crashed.
+
 ## Visual design reference
 
 User-supplied reference image: ["A new Hollow on Fourteenth Street"](https://static.wikia.nocookie.net/zenless-zone-zero/images/c/c5/Inter-Knot_Post_A_new_Hollow_on_Fourteenth_Street.png) —
