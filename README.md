@@ -42,6 +42,8 @@ whose `datamine.json` / `nap.json` we also consume. App shell modelled on
    - press **Copy to clipboard** (or **Save JSON file**) and paste into
      Zenless Optimizer's import.
 
+If it never reaches **DONE**, see [Troubleshooting](#troubleshooting).
+
 Material counts are in the export's `materials` object, shaped as in the GOOD
 format: `{"BasicBurnChip": 3, "Denny": 4000000}`. It covers agent and W-Engine
 upgrade materials and Dennies, not the rest of the item inventory; turn it off
@@ -61,20 +63,66 @@ The hero art (`crates/hollow-archive/assets/hero.png`) is the in-game Inter-Knot
 post "A new Hollow on Fourteenth Street" (© HoYoverse), used as a fan-project
 backdrop; if you remove the file the app draws a plain backdrop instead.
 
-## Reporting a capture problem
+## Troubleshooting
+
+### The capture stalls after "session key derived"
+
+The log shows **session key derived**, then only **still waiting for …** lines,
+and the status never reaches **DONE**. The app sees the login but Windows'
+packet monitor is dropping the large inventory packets. The usual cause is your
+network adapter's packet coalescing: Receive Segment Coalescing (RSC) and UDP
+receive offload (URO) merge packets before `pktmon` can see them. Whether it's
+on depends on your adapter and driver.
+
+**In the app (v3.3.6 and later):** when a capture stalls, the capture panel
+shows **Retry with packet coalescing off**. Press it, then log out of the game
+to the title screen and back in. It turns RSC and URO off for that one capture
+and turns them back on, exactly as they were, when the capture ends or the app
+closes. Your connection drops for a moment while it switches. You can also start
+a capture this way from the bug icon on the **Capture Log**: **Capture with
+packet coalescing off**.
+
+**By hand**, if the button doesn't help or you'd rather do it yourself. In an
+administrator PowerShell, see which adapters have RSC on:
+
+```powershell
+Get-NetAdapterRsc
+netsh int udp show global
+```
+
+Turn it off for the adapter you play on (use its `Name` from the first command,
+for example `Ethernet` or `Wi-Fi`):
+
+```powershell
+Disable-NetAdapterRsc -Name 'Ethernet'
+netsh int udp set global uro=disabled
+```
+
+Capture again. To put both back afterwards:
+
+```powershell
+Enable-NetAdapterRsc -Name 'Ethernet'
+netsh int udp set global uro=enabled
+```
+
+RSC is the one that matters most. In
+[#3](https://github.com/davezli/hollow-archive/issues/3), turning off URO alone
+wasn't enough and turning off RSC fixed it.
+
+### "game opened another connection"
+
+This is informational. The game sometimes opens a second connection during
+login, and Hollow Archive tracks each one separately. No action needed.
+
+### Reporting a capture problem
 
 Open the **Capture Log**, press the bug icon, turn on **Verbose log**, and
-capture again. Then press **Copy log** and paste the result into a GitHub issue.
-The copied log leaves out your Windows user name, home folder and IP addresses,
-and never contains your login or game data. Don't attach files from the
-`captures` folder: those recordings include your login token.
-
-If the capture stalls and the panel offers **Retry with packet coalescing off**,
-press it, then log out of the game to the title screen and back in. It turns off
-your network adapter's packet coalescing (RSC and UDP receive offload) for that
-one capture, which can stop Windows' packet monitor from dropping game packets,
-and turns it back on afterwards. Your connection drops for a moment while it
-switches.
+capture again. Then press **Copy log** (or **Save log**) and paste the result
+into a [GitHub issue](https://github.com/davezli/hollow-archive/issues). Say
+whether you're on Ethernet or Wi-Fi and whether a capture has ever worked for
+you. The copied log leaves out your Windows user name, home folder and IP
+addresses, and never contains your login or game data. Don't attach files from
+the `captures` folder: those recordings include your login token.
 
 ## Release
 
