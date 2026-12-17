@@ -53,10 +53,11 @@ impl Diagnostics {
     pub fn summary(&self) -> String {
         let p = &self.pipeline;
         format!(
-            "{} datagrams ({} in, {} out), {} messages, {} undecodable, {} kcp gaps, {} segments waiting on a lost packet, {} late messages",
+            "{} datagrams ({} in, {} out), {} game connections, {} messages, {} undecodable, {} kcp gaps, {} segments waiting on a lost packet, {} late messages",
             self.datagrams,
             self.incoming,
             self.outgoing,
+            p.kcp_conversations,
             p.messages,
             p.undecodable,
             p.kcp_gaps,
@@ -139,6 +140,15 @@ fn run(config: CaptureConfig, tx: &Sender<CaptureEvent>, stop: &AtomicBool) -> R
     let mut recorded: Vec<Packet> = Vec::new();
     let mut diag = Diagnostics::default();
     let mut seen_game = false;
+
+    // Coalescing can make pktmon drop game packets, so record its state.
+    if matches!(config.source, Source::Live(_)) {
+        let note = match crate::coalescing::query() {
+            Ok(state) => state.describe(),
+            Err(e) => format!("packet coalescing: could not read ({e:#})"),
+        };
+        let _ = tx.send(CaptureEvent::Note(note));
+    }
 
     let mut on_packet = |payload: &[u8], dir: Direction, ts: Duration| -> bool {
         diag.datagrams += 1;

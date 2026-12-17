@@ -69,6 +69,13 @@ The copied log leaves out your Windows user name, home folder and IP addresses,
 and never contains your login or game data. Don't attach files from the
 `captures` folder: those recordings include your login token.
 
+If the capture stalls and the panel offers **Retry with packet coalescing off**,
+press it, then log out of the game to the title screen and back in. It turns off
+your network adapter's packet coalescing (RSC and UDP receive offload) for that
+one capture, which can stop Windows' packet monitor from dropping game packets,
+and turns it back on afterwards. Your connection drops for a moment while it
+switches.
+
 ## Release
 
 Tag `vX.Y.Z` (matching the workspace version in `Cargo.toml`) and push it; the
