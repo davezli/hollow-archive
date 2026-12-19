@@ -13,6 +13,14 @@ cluttered layout? no dark mode?) rather than assuming.
 - Export settings as visible filters (checkboxes + min-level/min-rarity fields),
   not a hidden config file.
 - Two export actions: copy to clipboard, save to file.
+- Two kayco.app hand-offs, **Triage discs on kayco.app** and **Rate builds on
+  kayco.app**: each copies the export, opens the page in the user's default
+  browser, and shows "Copied. In the browser, press Paste from clipboard." The
+  app runs elevated, so the page is opened by the running desktop shell
+  (`IShellDispatch2::ShellExecute`), which starts the browser with the user's
+  normal rights and no prompt. Not `explorer.exe <url>`: recent Windows 11
+  builds open a File Explorer window for that. If the shell can't be reached,
+  the toast gives the address to paste instead.
 
 ## Things to actually improve
 

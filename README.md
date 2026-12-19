@@ -114,6 +114,15 @@ wasn't enough and turning off RSC fixed it.
 This is informational. The game sometimes opens a second connection during
 login, and Hollow Archive tracks each one separately. No action needed.
 
+### The kayco.app buttons open File Explorer
+
+Versions before 3.3.7 opened the page through `explorer.exe`, and recent
+Windows 11 builds open a File Explorer window for that instead. Update the app.
+The export is already copied either way, so you can also open
+[Drive Disc Triage](https://kayco.app/zzz/disc-triage) or the
+[Build Rater](https://kayco.app/zzz/build-rater) yourself and press
+**Paste from clipboard**.
+
 ### Reporting a capture problem
 
 Open the **Capture Log**, press the bug icon, turn on **Verbose log**, and
