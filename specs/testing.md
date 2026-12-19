@@ -211,6 +211,11 @@ Environment matrix: Windows 11 (current), Windows 10 22H2. Record results in
 - **T-E2E-6** Offline start (disable network): app starts from vendored data,
   no crash, warning about nanoka refresh; capture still works (it doesn't need
   network).
+- **T-E2E-7** After a capture, press **Triage discs on kayco.app** and
+  **Rate builds on kayco.app** in the elevated app → the default browser opens
+  each page in a tab, not elevated (no admin badge; extensions and sign-ins as
+  usual), no File Explorer window, toast "Copied. In the browser, press Paste
+  from clipboard."; **Paste from clipboard** imports. Repeat with `--no-admin`.
 
 ### 5.3 UI first-run walkthrough (M4 exit criterion)
 
